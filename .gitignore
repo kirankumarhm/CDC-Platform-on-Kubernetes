@@ -1,0 +1,16 @@
+# Generated secrets and TLS material (NEVER commit)
+.secrets/
+*.key
+*.pem
+*.crt
+*.jks
+*.p12
+*.csr
+*.srl
+keyfile
+
+# Local temp / OS artifacts
+.DS_Store
+*.log
+tmp/
+*.rendered.yaml

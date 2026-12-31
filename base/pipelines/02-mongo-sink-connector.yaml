@@ -1,0 +1,38 @@
+# Pipeline 1 (Sink): Apache Kafka -> MongoDB Replica Set (Debezium 3.8 MongoDB Sink Connector)
+#
+# Materializes PostgreSQL INSERT / UPDATE / DELETE changes into MongoDB (cdc_audit) keyed by _id.
+# The FULL Debezium CDC envelope ("before", "after", "source", "op") is preserved in Apache Kafka
+# and inspectable live in Kafka UI (https://kafka-ui.local -> Topics -> cdc.pg.public.*).
+#
+# Note: Debezium 3.8.0.Final uses io.debezium.connector.mongodb.MongoDbSinkConnector (no '.sink.').
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: mongodb-sink-audit-envelope
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-connect
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  class: io.debezium.connector.mongodb.MongoDbSinkConnector
+  tasksMax: 1
+  config:
+    topics: "cdc.pg.public.customers,cdc.pg.public.orders,cdc.pg.public.order_items"
+    # Resolved at runtime via Strimzi KubernetesSecretConfigProvider (no plaintext credentials!)
+    mongodb.connection.string: "${secrets:cdc-platform/mongodb-sink-secret:connection-uri}"
+    sink.database: "cdc_audit"
+    collection.name.format: "${topic}"
+    # Propagate PostgreSQL DELETEs (and tombstones) to MongoDB
+    delete.enabled: "true"
+    # Preserve schema-enabled JSON envelope decoding from DebeziumServer
+    key.converter: "org.apache.kafka.connect.json.JsonConverter"
+    key.converter.schemas.enable: "true"
+    value.converter: "org.apache.kafka.connect.json.JsonConverter"
+    value.converter.schemas.enable: "true"
+    # Dead Letter Queue & fault tolerance
+    errors.tolerance: "all"
+    errors.log.enable: "true"
+    errors.log.include.messages: "true"
+    errors.deadletterqueue.topic.name: "dlq.mongo-sink"
+    errors.deadletterqueue.topic.replication.factor: "3"
+    errors.deadletterqueue.context.headers.enable: "true"

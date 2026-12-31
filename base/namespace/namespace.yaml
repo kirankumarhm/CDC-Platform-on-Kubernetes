@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cdc-platform
+  labels:
+    app.kubernetes.io/part-of: debezium-cdc-platform
+    # Enforce Kubernetes Pod Security Standards: restricted
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+---
+# Disable automatic ServiceAccount token mounting by default
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: cdc-platform
+automountServiceAccountToken: false
+---
+# Dedicated ServiceAccount for non-privileged data-plane workloads
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cdc-workload-sa
+  namespace: cdc-platform
+automountServiceAccountToken: false
+---
+# Separate namespace for Strimzi & Debezium Operators (Cluster-scoped watchers)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cdc-operators
+  labels:
+    app.kubernetes.io/part-of: debezium-cdc-platform
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: cdc-operators
+automountServiceAccountToken: false

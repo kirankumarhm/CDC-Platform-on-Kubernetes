@@ -1,0 +1,612 @@
+# Zero-Trust Network Policies for cdc-platform (Cilium eBPF enforced)
+# 1. Default-deny all ingress and egress
+# 2. Allow DNS only to CoreDNS
+# 3. Explicit least-privilege flows between CDC components
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: cdc-platform
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: cdc-platform
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Allow Cilium Gateway API (Envoy hostNetwork) ONLY to oauth2-proxy (4180), Dex OIDC (5556), and Kafka UI (8080)
+# Direct external access to Stage (3000) and Conductor (8080) is removed so all traffic authenticates via OIDC.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-ingress
+  namespace: cdc-platform
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - oauth2-proxy
+          - dex
+          - kafka-ui
+  ingress:
+    - fromEntities:
+        - ingress
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "4180"
+              protocol: TCP
+            - port: "5556"
+              protocol: TCP
+            - port: "8080"
+              protocol: TCP
+---
+# PostgreSQL (source + platform metadata DB): accept ONLY from DebeziumServer & Conductor
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-ingress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: debezium-server
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: conductor
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: platform-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-platform-postgres-ingress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: platform-postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: conductor
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# Kafka Brokers (KRaft): TLS 9093 + Controller 9090 internal only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kafka-traffic
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      strimzi.io/cluster: cdc-kafka
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: cdc-kafka
+      ports:
+        - protocol: TCP
+          port: 9090
+        - protocol: TCP
+          port: 9091
+        - protocol: TCP
+          port: 9093
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: debezium-server
+        - podSelector:
+            matchLabels:
+              strimzi.io/kind: KafkaConnect
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kafka-ui
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cdc-operators
+      ports:
+        - protocol: TCP
+          port: 9093
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 9404
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: cdc-kafka
+      ports:
+        - protocol: TCP
+          port: 9090
+        - protocol: TCP
+          port: 9091
+        - protocol: TCP
+          port: 9093
+---
+# DebeziumServer egress: PostgreSQL (5432), Kafka TLS (9093), OTel (4317/4318)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-debezium-server-egress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: debezium-server
+  policyTypes:
+    - Egress
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: cdc-kafka
+      ports:
+        - protocol: TCP
+          port: 9093
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-collector
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+---
+# Kafka Connect egress: Kafka TLS (9093), MongoDB (27017), Elasticsearch (9200), K8s API (for SecretConfigProvider)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kafka-connect-traffic
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      strimzi.io/kind: KafkaConnect
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kafka-ui
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cdc-operators
+      ports:
+        - protocol: TCP
+          port: 8083
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 9404
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: cdc-kafka
+      ports:
+        - protocol: TCP
+          port: 9093
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mongodb
+      ports:
+        - protocol: TCP
+          port: 27017
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: elasticsearch
+      ports:
+        - protocol: TCP
+          port: 9200
+    - to:
+        - podSelector:
+            matchLabels:
+              strimzi.io/kind: KafkaConnect
+      ports:
+        - protocol: TCP
+          port: 8083
+---
+# Allow Debezium Operator to watch CRDs and manage DebeziumServer pods via Kubernetes API Server
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-debezium-operator-kube-api
+  namespace: cdc-platform
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: debezium-operator
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+---
+# Allow Strimzi Kafka brokers (KubernetesSecretConfigProvider) to reach Kubernetes API Server
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-kafka-kube-api
+  namespace: cdc-platform
+spec:
+  endpointSelector:
+    matchLabels:
+      strimzi.io/cluster: cdc-kafka
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+---
+# Allow Strimzi Kafka Connect to reach Kubernetes API Server (for KubernetesSecretConfigProvider)
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-kafka-connect-kube-api
+  namespace: cdc-platform
+spec:
+  endpointSelector:
+    matchLabels:
+      strimzi.io/kind: KafkaConnect
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+---
+# MongoDB ReplicaSet: ONLY Kafka Connect + peer MongoDB pods
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mongodb-traffic
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mongodb
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              strimzi.io/kind: KafkaConnect
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mongodb
+      ports:
+        - protocol: TCP
+          port: 27017
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mongodb
+      ports:
+        - protocol: TCP
+          port: 27017
+---
+# Elasticsearch: ONLY Kafka Connect + peer ES nodes
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-elasticsearch-traffic
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: elasticsearch
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              strimzi.io/kind: KafkaConnect
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: elasticsearch
+      ports:
+        - protocol: TCP
+          port: 9200
+        - protocol: TCP
+          port: 9300
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: elasticsearch
+      ports:
+        - protocol: TCP
+          port: 9300
+---
+# Kafka UI egress: ONLY Kafka TLS (9093) and Kafka Connect REST (8083)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kafka-ui-egress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kafka-ui
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: cdc-kafka
+      ports:
+        - protocol: TCP
+          port: 9093
+    - to:
+        - podSelector:
+            matchLabels:
+              strimzi.io/kind: KafkaConnect
+      ports:
+        - protocol: TCP
+          port: 8083
+---
+# Debezium Platform Conductor & Stage traffic
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-platform-conductor-traffic
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: conductor
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: stage
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: oauth2-proxy
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: platform-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-conductor-kube-api
+  namespace: cdc-platform
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: conductor
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+    # Allow Conductor to pull official Debezium connector descriptors from quay.io (and its S3/CDN layer redirects).
+    # For air-gapped production, mount descriptors offline and remove this rule.
+    - toEntities:
+        - world
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-platform-stage-egress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: stage
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: oauth2-proxy
+      ports:
+        - protocol: TCP
+          port: 3000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: conductor
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# Dex OIDC Provider & oauth2-proxy zero-trust rules
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-oidc-proxy-egress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: oauth2-proxy
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: dex
+      ports:
+        - protocol: TCP
+          port: 5556
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: stage
+      ports:
+        - protocol: TCP
+          port: 3000
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: conductor
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dex-ingress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dex
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: oauth2-proxy
+      ports:
+        - protocol: TCP
+          port: 5556
+---
+# OTel Collector ingress from DebeziumServer + scrape from monitoring
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-otel-traffic
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: debezium-server
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8889

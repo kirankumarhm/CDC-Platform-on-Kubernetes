@@ -1,0 +1,107 @@
+# Least-privilege SCRAM-SHA-512 KafkaUsers & ACLs (one principal per workload)
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: debezium-source
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Write CDC events to cdc.pg.* topics
+      - resource:
+          type: topic
+          name: cdc.pg.
+          patternType: prefix
+        operations: [Write, Describe, Create]
+      # Manage Debezium offset & schema history topics
+      - resource:
+          type: topic
+          name: debezium.
+          patternType: prefix
+        operations: [Read, Write, Describe, Create]
+      # Emit Debezium internal heartbeat topic (__debezium-heartbeat.<topic.prefix>)
+      - resource:
+          type: topic
+          name: __debezium-heartbeat.
+          patternType: prefix
+        operations: [Write, Describe]
+      - resource:
+          type: group
+          name: debezium-source-
+          patternType: prefix
+        operations: [Read]
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: connect-worker
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Internal Kafka Connect cluster topics
+      - resource:
+          type: topic
+          name: connect-cluster-
+          patternType: prefix
+        operations: [Read, Write, Describe, Create]
+      - resource:
+          type: group
+          name: connect-cluster
+          patternType: literal
+        operations: [Read]
+      # Read CDC topics + write DLQ topics
+      - resource:
+          type: topic
+          name: cdc.pg.
+          patternType: prefix
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: dlq.
+          patternType: prefix
+        operations: [Write, Describe, Create]
+      # Consumer groups for sink connectors
+      - resource:
+          type: group
+          name: connect-
+          patternType: prefix
+        operations: [Read]
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: kafka-ui-readonly
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Strict READ/DESCRIBE only — Kafka UI cannot mutate or delete topics/records
+      - resource:
+          type: topic
+          name: "*"
+          patternType: literal
+        operations: [Read, Describe, DescribeConfigs]
+      - resource:
+          type: group
+          name: "*"
+          patternType: literal
+        operations: [Describe]
+      - resource:
+          type: cluster
+        operations: [Describe, DescribeConfigs]

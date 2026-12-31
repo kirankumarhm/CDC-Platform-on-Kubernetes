@@ -1,0 +1,186 @@
+# Hardened Source PostgreSQL 17 configured for Debezium logical replication (pgoutput)
+# Security:
+# - TLS 1.2+ mandatory
+# - Separate least-privilege CDC role (REPLICATION + SELECT on tracked tables + UPDATE on heartbeat only)
+# - PSS restricted, readOnlyRootFilesystem
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/part-of: debezium-cdc-platform
+    spec:
+      serviceAccountName: cdc-workload-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:17.4-alpine
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-c"
+            - "wal_level=logical"
+            - "-c"
+            - "max_replication_slots=10"
+            - "-c"
+            - "max_wal_senders=10"
+            - "-c"
+            - "wal_sender_timeout=120s"
+            - "-c"
+            - "max_slot_wal_keep_size=2GB"
+            - "-c"
+            - "ssl=on"
+            - "-c"
+            - "ssl_cert_file=/etc/postgresql/tls/tls.crt"
+            - "-c"
+            - "ssl_key_file=/etc/postgresql/tls/tls.key"
+            - "-c"
+            - "ssl_min_protocol_version=TLSv1.2"
+          ports:
+            - name: postgresql
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_DB
+              value: "commerce"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: source-postgres-admin-secret
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: source-postgres-admin-secret
+                  key: password
+            - name: DEBEZIUM_CDC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: source-postgres-cdc-secret
+                  key: password
+            - name: PGDATA
+              value: "/var/lib/postgresql/data/pgdata"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "384Mi"
+            limits:
+              cpu: "1"
+              memory: "768Mi"
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: tls
+              mountPath: /etc/postgresql/tls
+              readOnly: true
+      volumes:
+        - name: init-sql
+          projected:
+            sources:
+              - configMap:
+                  name: postgres-init-sql
+              - configMap:
+                  name: postgres-init-role
+                  items:
+                    - key: 02-create-cdc-role.sh
+                      path: 02-create-cdc-role.sh
+                      mode: 0555
+        - name: run
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: tls
+          secret:
+            secretName: source-postgres-tls
+            defaultMode: 0400
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: postgres
+spec:
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: 5432
+      protocol: TCP
+---
+# Separate bootstrap script for least-privilege CDC role (never hardcodes passwords)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-role
+  namespace: cdc-platform
+data:
+  02-create-cdc-role.sh: |
+    #!/bin/sh
+    set -eu
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
+      DO \$\$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'debezium_cdc') THEN
+          CREATE ROLE debezium_cdc WITH LOGIN REPLICATION PASSWORD '${DEBEZIUM_CDC_PASSWORD}';
+        END IF;
+      END
+      \$\$;
+      GRANT USAGE ON SCHEMA public TO debezium_cdc;
+      GRANT SELECT ON public.customers, public.orders, public.order_items, public.debezium_heartbeat TO debezium_cdc;
+      GRANT INSERT, UPDATE ON public.debezium_heartbeat TO debezium_cdc;
+    EOSQL

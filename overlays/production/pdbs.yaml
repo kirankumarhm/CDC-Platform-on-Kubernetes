@@ -1,0 +1,46 @@
+# PodDisruptionBudgets ensuring availability during node drains & rolling upgrades
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kafka-connect-pdb
+  namespace: cdc-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      strimzi.io/cluster: cdc-connect
+      strimzi.io/kind: KafkaConnect
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mongodb-pdb
+  namespace: cdc-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mongodb
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: elasticsearch-pdb
+  namespace: cdc-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: elasticsearch
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kafka-brokers-pdb
+  namespace: cdc-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      strimzi.io/cluster: cdc-kafka
+      strimzi.io/pool-name: brokers

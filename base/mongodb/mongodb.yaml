@@ -1,0 +1,188 @@
+# Hardened MongoDB 8.0 Replica Set (rs0) for Pipeline 1 Sink
+# Security:
+# - SCRAM-SHA-256 authentication + replica set keyfile
+# - TLS enabled (--tlsMode requireTLS)
+# - Separate least-privilege sink user created by init script (readWrite on cdc_audit DB only)
+# - PSS restricted, non-root UID 999
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: mongodb
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  serviceName: mongodb-headless
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mongodb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mongodb
+        app.kubernetes.io/part-of: debezium-cdc-platform
+    spec:
+      serviceAccountName: cdc-workload-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mongodb
+          image: mongo:8.0.6
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--replSet=rs0"
+            - "--bind_ip_all"
+            - "--auth"
+            - "--keyFile=/etc/mongo-keyfile/keyfile"
+            - "--tlsMode=requireTLS"
+            - "--tlsAllowConnectionsWithoutCertificates"
+            - "--tlsCertificateKeyFile=/etc/mongo-tls/tls-combined.pem"
+            - "--tlsCAFile=/etc/mongo-tls/ca.crt"
+            - "--wiredTigerCacheSizeGB=0.5"
+          ports:
+            - name: mongodb
+              containerPort: 27017
+              protocol: TCP
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-admin-secret
+                  key: username
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-admin-secret
+                  key: password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          readinessProbe:
+            exec:
+              command:
+                - "mongosh"
+                - "--tls"
+                - "--tlsCAFile=/etc/mongo-tls/ca.crt"
+                - "--tlsAllowInvalidHostnames"
+                - "--quiet"
+                - "--eval"
+                - "db.adminCommand('ping').ok"
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 27017
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+            - name: tmp
+              mountPath: /tmp
+            - name: keyfile-strict
+              mountPath: /etc/mongo-keyfile
+              readOnly: true
+            - name: tls
+              mountPath: /etc/mongo-tls
+              readOnly: true
+      initContainers:
+        # Copies keyfile from Secret (mounted 0440 via fsGroup) to emptyDir owned by UID 999 with strict 0400 mode
+        - name: fix-keyfile-perms
+          image: mongo:8.0.6
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-eu", "-c", "cp /src/keyfile /dst/keyfile && chmod 400 /dst/keyfile"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "64Mi"
+          volumeMounts:
+            - name: keyfile
+              mountPath: /src
+              readOnly: true
+            - name: keyfile-strict
+              mountPath: /dst
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: keyfile
+          secret:
+            secretName: mongodb-keyfile-secret
+            defaultMode: 0440
+        - name: keyfile-strict
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: tls
+          secret:
+            secretName: mongodb-tls
+            defaultMode: 0400
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb-headless
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: mongodb
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: mongodb
+  ports:
+    - name: mongodb
+      port: 27017
+      targetPort: 27017
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: mongodb
+spec:
+  selector:
+    app.kubernetes.io/name: mongodb
+  ports:
+    - name: mongodb
+      port: 27017
+      targetPort: 27017
+      protocol: TCP

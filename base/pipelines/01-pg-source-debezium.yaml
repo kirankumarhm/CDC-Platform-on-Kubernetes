@@ -1,0 +1,126 @@
+# Pipeline 1 (Source): PostgreSQL -> Apache Kafka via Debezium Operator (DebeziumServer CR)
+# Managed declaratively or via Debezium Platform 3.8 (Stage UI / Conductor API).
+#
+# CRITICAL:
+# - NO ExtractNewRecordState transform here so the FULL Debezium CDC envelope is preserved in Kafka:
+#     "before": previous row state (populated on UPDATE/DELETE thanks to REPLICA IDENTITY FULL)
+#     "after":  new row state (null on DELETE)
+#     "source": db/schema/table/txId/lsn/ts_ms/snapshot metadata
+#     "op":     "r" (snapshot), "c" (insert), "u" (update), "d" (delete)
+# - Visible verbatim inside Kafbat Kafka UI!
+apiVersion: debezium.io/v1alpha1
+kind: DebeziumServer
+metadata:
+  name: pg-source-cdc
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: debezium-server
+    app.kubernetes.io/part-of: debezium-cdc-platform
+    debezium.io/conductor-id: "1"
+spec:
+  image: quay.io/debezium/server:3.8.0
+  format:
+    key:
+      type: json
+      config:
+        schemas.enable: true
+    value:
+      type: json
+      config:
+        schemas.enable: true
+  source:
+    class: io.debezium.connector.postgresql.PostgresConnector
+    config:
+      database.hostname: postgres.cdc-platform.svc.cluster.local
+      database.port: "5432"
+      database.user: debezium_cdc
+      database.password: "${PG_CDC_password}"
+      database.dbname: commerce
+      database.sslmode: require
+      topic.prefix: cdc.pg
+      plugin.name: pgoutput
+      slot.name: debezium_pg_cdc_slot
+      publication.name: cdc_publication
+      publication.autocreate.mode: disabled
+      table.include.list: "public.customers,public.orders,public.order_items,public.debezium_heartbeat"
+      # Exact precision for NUMERIC/DECIMAL financial values
+      decimal.handling.mode: string
+      # Emit tombstone record after DELETE events for downstream sink deletes
+      tombstones.on.delete: true
+      # Heartbeat keeps PostgreSQL WAL advancing on low-traffic tables
+      heartbeat.interval.ms: "60000"
+      heartbeat.action.query: "INSERT INTO public.debezium_heartbeat (id, ts) VALUES (1, NOW()) ON CONFLICT (id) DO UPDATE SET ts = EXCLUDED.ts;"
+      # Durable persistent PVC-backed offset storage (managed by Debezium Operator volumeClaim)
+      offset.storage: org.apache.kafka.connect.storage.FileOffsetBackingStore
+      offset.storage.file.filename: /debezium/data/offsets.dat
+      offset.flush.interval.ms: "5000"
+      snapshot.mode: initial
+  sink:
+    type: kafka
+    config:
+      producer.bootstrap.servers: cdc-kafka-kafka-bootstrap.cdc-platform.svc.cluster.local:9093
+      producer.security.protocol: SASL_SSL
+      producer.sasl.mechanism: SCRAM-SHA-512
+      producer.sasl.jaas.config: "org.apache.kafka.common.security.scram.ScramLoginModule required username=\"debezium-source\" password=\"${KAFKA_password}\";"
+      producer.ssl.truststore.type: PEM
+      producer.ssl.truststore.location: /debezium/external/kafka-ca/ca.crt
+      producer.acks: all
+      producer.enable.idempotence: true
+      producer.compression.type: lz4
+      producer.retries: "2147483647"
+      producer.key.serializer: org.apache.kafka.common.serialization.StringSerializer
+      producer.value.serializer: org.apache.kafka.common.serialization.StringSerializer
+  quarkus:
+    config:
+      log.console.json: true
+      otel.exporter.otlp.endpoint: http://otel-collector.cdc-platform.svc.cluster.local:4317
+      otel.service.name: debezium-pg-source
+  runtime:
+    environment:
+      vars:
+        # Prevent OTel Java agent from injecting non-JSON W3C 'traceparent' header into JSON-schema header records
+        - name: OTEL_INSTRUMENTATION_KAFKA_ENABLED
+          value: "false"
+      from:
+        - prefix: PG_CDC_
+          secretRef:
+            name: source-postgres-cdc-secret
+        - prefix: KAFKA_
+          secretRef:
+            name: debezium-source
+    storage:
+      data:
+        type: persistent
+      external:
+        - name: kafka-ca
+          secret:
+            secretName: cdc-kafka-cluster-ca-cert
+            items:
+              - key: ca.crt
+                path: ca.crt
+    templates:
+      volumeClaim:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+      pod:
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1001
+          fsGroup: 1001
+          seccompProfile:
+            type: RuntimeDefault
+      container:
+        resources:
+          requests:
+            cpu: "250m"
+            memory: "512Mi"
+          limits:
+            cpu: "1"
+            memory: "1Gi"
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+              - ALL

@@ -1,0 +1,28 @@
+{
+  "index_patterns": ["search-customers-*"],
+  "priority": 10,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "dynamic": true,
+      "properties": {
+        "customer_id":     { "type": "long" },
+        "full_name":       { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
+        "email":           { "type": "keyword" },
+        "phone":           { "type": "keyword" },
+        "tier":            { "type": "keyword" },
+        "created_at":      { "type": "date" },
+        "updated_at":      { "type": "date" },
+        "__op":            { "type": "keyword" },
+        "__table":         { "type": "keyword" },
+        "__source_ts_ms":  { "type": "date" },
+        "__deleted":       { "type": "keyword" },
+        "ingested_by":     { "type": "keyword" },
+        "environment":     { "type": "keyword" }
+      }
+    }
+  }
+}

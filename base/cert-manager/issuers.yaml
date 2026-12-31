@@ -1,0 +1,168 @@
+# cert-manager local CA chain & automated TLS Certificates
+# 1. Self-signed bootstrap ClusterIssuer creates an internal ECDSA Root CA Secret in cert-manager namespace
+# 2. CA ClusterIssuer ('cdc-ca-issuer') signs leaf Certificates with automatic renewal before expiry
+# In cloud production, swap 'cdc-ca-issuer' for a Let's Encrypt ACME / Vault PKI ClusterIssuer.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap-issuer
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cdc-root-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: debezium-cdc-root-ca
+  secretName: cdc-root-ca-secret
+  duration: 8760h # 1 year
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: selfsigned-bootstrap-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: cdc-ca-issuer
+spec:
+  ca:
+    secretName: cdc-root-ca-secret
+---
+# Automated TLS certificate for Cilium Gateway (Stage UI, Conductor API, Dex OIDC, Kafka UI)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cdc-gateway-tls
+  namespace: cdc-platform
+spec:
+  secretName: cdc-gateway-tls
+  duration: 720h # 30 days (short-lived leaf cert)
+  renewBefore: 240h # renew 10 days before expiry
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    - platform.debezium.local
+    - kafka-ui.local
+  issuerRef:
+    name: cdc-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# Automated TLS certificate for platform-postgres
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: platform-postgres-tls
+  namespace: cdc-platform
+spec:
+  secretName: platform-postgres-tls
+  duration: 2160h # 90 days
+  renewBefore: 360h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  dnsNames:
+    - platform-postgres
+    - platform-postgres.cdc-platform
+    - platform-postgres.cdc-platform.svc
+    - platform-postgres.cdc-platform.svc.cluster.local
+    - localhost
+  ipAddresses:
+    - 127.0.0.1
+  issuerRef:
+    name: cdc-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# Automated TLS certificate for source PostgreSQL
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: source-postgres-tls
+  namespace: cdc-platform
+spec:
+  secretName: source-postgres-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  dnsNames:
+    - postgres
+    - postgres.cdc-platform
+    - postgres.cdc-platform.svc
+    - postgres.cdc-platform.svc.cluster.local
+    - localhost
+  ipAddresses:
+    - 127.0.0.1
+  issuerRef:
+    name: cdc-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# Automated TLS certificate for Elasticsearch HTTPS + transport TLS
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: elasticsearch-tls
+  namespace: cdc-platform
+spec:
+  secretName: elasticsearch-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  dnsNames:
+    - elasticsearch
+    - elasticsearch.cdc-platform.svc.cluster.local
+    - "*.elasticsearch-headless.cdc-platform.svc.cluster.local"
+    - localhost
+  ipAddresses:
+    - 127.0.0.1
+  issuerRef:
+    name: cdc-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# Automated TLS certificate for MongoDB Replica Set (CombinedPEM creates tls-combined.pem)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mongodb-tls
+  namespace: cdc-platform
+spec:
+  secretName: mongodb-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  additionalOutputFormats:
+    - type: CombinedPEM
+  dnsNames:
+    - mongodb
+    - mongodb.cdc-platform.svc.cluster.local
+    - "*.mongodb-headless.cdc-platform.svc.cluster.local"
+    - localhost
+  ipAddresses:
+    - 127.0.0.1
+  issuerRef:
+    name: cdc-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io

@@ -1,0 +1,157 @@
+# Strimzi Kafka Connect cluster running Debezium 3.8.0.Final MongoDB & Elasticsearch sinks
+# Security:
+# - SASL_SSL (SCRAM-SHA-512) to Kafka using least-privilege 'connect-worker' principal
+# - KubernetesSecretConfigProvider resolves ${secrets:cdc-platform/<secret>:<key>} at runtime
+#   so credentials never appear in plaintext inside KafkaConnector CRs or Kafka UI!
+# - Scoped RBAC Role limited strictly to reading named sink secrets only
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: connect-secret-reader
+  namespace: cdc-platform
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      - mongodb-sink-secret
+      - elasticsearch-sink-secret
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: connect-secret-reader-binding
+  namespace: cdc-platform
+subjects:
+  - kind: ServiceAccount
+    name: cdc-connect-connect
+    namespace: cdc-platform
+roleRef:
+  kind: Role
+  name: connect-secret-reader
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnect
+metadata:
+  name: cdc-connect
+  namespace: cdc-platform
+  annotations:
+    strimzi.io/use-connector-resources: "true"
+  labels:
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  version: 4.4.0
+  image: local/cdc-kafka-connect:3.8.0
+  replicas: 2
+  bootstrapServers: cdc-kafka-kafka-bootstrap.cdc-platform.svc.cluster.local:9093
+  groupId: connect-cluster
+  offsetStorageTopic: connect-cluster-offsets
+  configStorageTopic: connect-cluster-configs
+  statusStorageTopic: connect-cluster-status
+  tls:
+    trustedCertificates:
+      - secretName: cdc-kafka-cluster-ca-cert
+        certificate: ca.crt
+      - secretName: elasticsearch-tls
+        certificate: ca.crt
+      - secretName: mongodb-tls
+        certificate: ca.crt
+  authentication:
+    type: scram-sha-512
+    username: connect-worker
+    passwordSecret:
+      secretName: connect-worker
+      password: password
+  config:
+    offset.storage.replication.factor: 3
+    config.storage.replication.factor: 3
+    status.storage.replication.factor: 3
+    key.converter: org.apache.kafka.connect.json.JsonConverter
+    value.converter: org.apache.kafka.connect.json.JsonConverter
+    header.converter: org.apache.kafka.connect.json.JsonConverter
+    key.converter.schemas.enable: true
+    value.converter.schemas.enable: true
+    header.converter.schemas.enable: true
+    # Enable Kubernetes Secret resolution for sink connectors
+    config.providers: secrets
+    config.providers.secrets.class: io.strimzi.kafka.KubernetesSecretConfigProvider
+    # Production resilience defaults
+    offset.flush.interval.ms: 10000
+  metricsConfig:
+    type: jmxPrometheusExporter
+    valueFrom:
+      configMapKeyRef:
+        name: connect-metrics-config
+        key: connect-metrics-config.yml
+  resources:
+    requests:
+      cpu: "300m"
+      memory: "768Mi"
+    limits:
+      cpu: "1500m"
+      memory: "1536Mi"
+  jvmOptions:
+    -Xms: "512m"
+    -Xmx: "1024m"
+  template:
+    connectContainer:
+      env:
+        # ES_TRUSTSTORE_PASSWORD MUST precede KAFKA_OPTS so Kubernetes expands $(ES_TRUSTSTORE_PASSWORD)
+        - name: ES_TRUSTSTORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: cdc-jvm-truststore
+              key: password
+        # Trust internal CA for Elasticsearch HTTPS sink calls (Strimzi requires mounts under /mnt/)
+        - name: KAFKA_OPTS
+          value: "-Djavax.net.ssl.trustStore=/mnt/cdc-es-trust/truststore.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=$(ES_TRUSTSTORE_PASSWORD)"
+      volumeMounts:
+        - name: es-truststore
+          mountPath: /mnt/cdc-es-trust
+          readOnly: true
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop:
+            - ALL
+    pod:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: es-truststore
+          secret:
+            secretName: cdc-jvm-truststore
+            items:
+              - key: truststore.p12
+                path: truststore.p12
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: connect-metrics-config
+  namespace: cdc-platform
+data:
+  connect-metrics-config.yml: |
+    lowercaseOutputName: true
+    rules:
+      - pattern: kafka.connect<type=connector-task-metrics, connector=(.+), task=(.+)><>([a-z-]+)
+        name: kafka_connect_task_$3
+        labels:
+          connector: "$1"
+          task: "$2"
+      - pattern: kafka.connect<type=sink-task-metrics, connector=(.+), task=(.+)><>([a-z-]+)
+        name: kafka_connect_sink_task_$3
+        labels:
+          connector: "$1"
+          task: "$2"
+      - pattern: kafka.connect<type=task-error-metrics, connector=(.+), task=(.+)><>([a-z-]+)
+        name: kafka_connect_task_error_$3
+        labels:
+          connector: "$1"
+          task: "$2"

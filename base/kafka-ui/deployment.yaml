@@ -1,0 +1,146 @@
+# Hardened Kafbat Kafka UI (maintained fork of provectuslabs/kafka-ui)
+# Security:
+# - Basic Auth login enabled (credentials from Kubernetes Secret 'kafka-ui-auth')
+# - DYNAMIC_CONFIG_ENABLED=false + READ_ONLY=true (prevents accidental destructive edits)
+# - Connects to Kafka over SASL_SSL (SCRAM-SHA-512) with read-only ACL principal
+# - PSS restricted, readOnlyRootFilesystem, exposed ONLY via Cilium Gateway API
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-ui
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: kafka-ui
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kafka-ui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kafka-ui
+        app.kubernetes.io/part-of: debezium-cdc-platform
+        expose: gateway
+    spec:
+      serviceAccountName: cdc-workload-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kafka-ui
+          image: ghcr.io/kafbat/kafka-ui:v1.3.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: DYNAMIC_CONFIG_ENABLED
+              value: "false"
+            - name: AUTH_TYPE
+              value: "LOGIN_FORM"
+            - name: SPRING_SECURITY_USER_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: kafka-ui-auth
+                  key: username
+            - name: SPRING_SECURITY_USER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kafka-ui-auth
+                  key: password
+            - name: KAFKA_CLUSTERS_0_NAME
+              value: "cdc-kafka"
+            - name: KAFKA_CLUSTERS_0_READONLY
+              value: "true"
+            - name: KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS
+              value: "cdc-kafka-kafka-bootstrap.cdc-platform.svc.cluster.local:9093"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL
+              value: "SASL_SSL"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SASL_MECHANISM
+              value: "SCRAM-SHA-512"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: kafka-ui-readonly
+                  key: sasl.jaas.config
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE
+              value: "PEM"
+            - name: KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_LOCATION
+              value: "/etc/kafka-certs/ca.crt"
+            - name: KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME
+              value: "cdc-connect"
+            - name: KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS
+              value: "http://cdc-connect-connect-api.cdc-platform.svc.cluster.local:8083"
+            - name: JAVA_OPTS
+              value: "-Xms256m -Xmx512m -Djava.io.tmpdir=/tmp"
+            - name: MANAGEMENT_ENDPOINT_HEALTH_ENABLED
+              value: "true"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "384Mi"
+            limits:
+              cpu: "500m"
+              memory: "768Mi"
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            periodSeconds: 20
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: kafka-ca
+              mountPath: /etc/kafka-certs
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: kafka-ca
+          secret:
+            secretName: cdc-kafka-cluster-ca-cert
+            items:
+              - key: ca.crt
+                path: ca.crt
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-ui
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: kafka-ui
+spec:
+  selector:
+    app.kubernetes.io/name: kafka-ui
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP

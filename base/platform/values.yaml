@@ -1,0 +1,54 @@
+# Helm values for Debezium Platform 3.8
+# Chart: oci://quay.io/debezium-charts/debezium-platform --version 3.8.0
+# Verified against: helm show values oci://quay.io/debezium-charts/debezium-platform --version 3.8.0
+#
+# Notes:
+# - Classic Ingress is disabled: Stage UI (svc/stage:3000) & Conductor API (svc/conductor:8080)
+#   are exposed via Cilium Gateway API (base/gateway/gateway.yaml)
+# - domain.scheme: https is REQUIRED when TLS terminates at Gateway API so Stage doesn't emit http:// mixed content
+# - Ephemeral bundled DB is disabled: Conductor connects to persistent TLS platform-postgres
+# - Container image tags use ':3.8.0' (no '.Final' suffix; Maven JARs use '.Final')
+
+domain:
+  name: "platform.debezium.local"
+  scheme: https
+
+ingress:
+  enabled: false
+
+database:
+  enabled: false
+  host: "platform-postgres.cdc-platform.svc.cluster.local"
+  name: "debezium_platform"
+  auth:
+    existingSecret: "platform-db-secret"
+
+stage:
+  image: "quay.io/debezium/platform-stage:3.8.0"
+  imagePullPolicy: IfNotPresent
+
+conductor:
+  image: "quay.io/debezium/platform-conductor:3.8.0"
+  imagePullPolicy: IfNotPresent
+  descriptors:
+    official:
+      enabled: true
+      registry: "quay.io"
+      image: "debezium/debezium-descriptors"
+      tag: "3.8.0"
+  # Disable Conductor's internal trace exporter to localhost:4317 (eliminates noisy Connection refused warnings)
+  otel:
+    enabled: false
+
+server:
+  image: "quay.io/debezium/server:3.8.0"
+
+debezium-operator:
+  enabled: true
+
+monitoring:
+  otel:
+    enabled: false
+  prometheus:
+    serviceMonitor:
+      enabled: false

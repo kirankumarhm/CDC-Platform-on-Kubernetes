@@ -1,0 +1,127 @@
+# oauth2-proxy: enforces OIDC authentication (PKCE S256) in front of Stage UI & Conductor API
+# Credentials come strictly from Secret 'oidc-client-secret' (never hardcoded in git).
+# Uses explicit internal endpoints for token redemption & JWKS so pods never hairpin via Gateway/hosts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oauth2-proxy
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: oauth2-proxy
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oauth2-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: oauth2-proxy
+        app.kubernetes.io/part-of: debezium-cdc-platform
+    spec:
+      serviceAccountName: cdc-workload-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: oauth2-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+          imagePullPolicy: IfNotPresent
+          args:
+            - --provider=oidc
+            - --http-address=0.0.0.0:4180
+            - --oidc-issuer-url=https://platform.debezium.local/dex
+            - --skip-oidc-discovery=true
+            - --login-url=https://platform.debezium.local/dex/auth
+            - --redeem-url=http://dex.cdc-platform.svc.cluster.local:5556/dex/token
+            - --oidc-jwks-url=http://dex.cdc-platform.svc.cluster.local:5556/dex/keys
+            - --redirect-url=https://platform.debezium.local/oauth2/callback
+            - --code-challenge-method=S256
+            - --scope=openid email profile
+            - --email-domain=*
+            - --cookie-name=_debezium_oidc
+            - --cookie-secure=true
+            - --cookie-samesite=lax
+            - --cookie-expire=8h
+            - --reverse-proxy=true
+            - --set-xauthrequest=true
+            - --skip-provider-button=true
+            - --approval-prompt=auto
+            - --upstream=http://conductor.cdc-platform.svc.cluster.local:8080/api
+            - --upstream=http://stage.cdc-platform.svc.cluster.local:3000/
+            - --api-route=^/api/
+            - --skip-auth-route=^/ping$
+          env:
+            - name: OAUTH2_PROXY_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oidc-client-secret
+                  key: client-id
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oidc-client-secret
+                  key: client-secret
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oidc-client-secret
+                  key: cookie-secret
+          ports:
+            - name: http
+              containerPort: 4180
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "15m"
+              memory: "24Mi"
+            limits:
+              cpu: "200m"
+              memory: "64Mi"
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oauth2-proxy
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/name: oauth2-proxy
+spec:
+  selector:
+    app.kubernetes.io/name: oauth2-proxy
+  ports:
+    - name: http
+      port: 4180
+      targetPort: 4180
+      protocol: TCP

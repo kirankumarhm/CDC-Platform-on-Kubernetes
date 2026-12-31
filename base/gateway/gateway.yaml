@@ -1,0 +1,107 @@
+# Cilium Gateway API (v1.6.3) entrypoint & HTTPRoutes
+# Replaces EOL ingress-nginx; binds to control-plane hostNetwork ports 80/443 in Kind.
+# Only Stage UI, Conductor API, and Kafka UI are exposed.
+# PostgreSQL, MongoDB, Elasticsearch, and Kafka brokers are NEVER exposed.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: cdc-gateway
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: cdc-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+# Stage UI + Conductor API route (protected by oauth2-proxy + Dex OIDC)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: debezium-platform-route
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  parentRefs:
+    - name: cdc-gateway
+      sectionName: https
+  hostnames:
+    - "platform.debezium.local"
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /dex
+      backendRefs:
+        - name: dex
+          port: 5556
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: oauth2-proxy
+          port: 4180
+---
+# Kafbat Kafka UI route (authenticated, read-only by default in production)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: kafka-ui-route
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  parentRefs:
+    - name: cdc-gateway
+      sectionName: https
+  hostnames:
+    - "kafka-ui.local"
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: kafka-ui
+          port: 8080
+---
+# HTTP -> HTTPS redirect for both UIs
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: cdc-https-redirect
+  namespace: cdc-platform
+  labels:
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  parentRefs:
+    - name: cdc-gateway
+      sectionName: http
+  hostnames:
+    - "platform.debezium.local"
+    - "kafka-ui.local"
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

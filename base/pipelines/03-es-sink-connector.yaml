@@ -1,0 +1,114 @@
+# Pipeline 2 (Sink + Transformations): Apache Kafka -> Elasticsearch 8.x/9.x
+# Uses Debezium 3.8's NEW native Elasticsearch Sink Connector (incubating in 3.8).
+#
+# Production SMT Transformation Chain applied IN-FLIGHT before indexing into Elasticsearch:
+#   1. unwrap    (ExtractNewRecordState) : Flatten envelope; keep __op, __table, __source_ts_ms, __deleted
+#   2. maskPii   (MaskField$Value)       : Redact sensitive PII (email, phone) before search indexing
+#   3. sanitize  (ReplaceField$Value)    : Drop internal_notes (and rename status -> order_status for orders)
+#   4. addSource (InsertField$Value)     : Stamp lineage metadata (ingested_by = debezium-3.8)
+#   5. addEnv    (InsertField$Value)     : Stamp lineage metadata (environment = production)
+#   6. route     (RegexRouter)           : cdc.pg.public.customers -> search-customers-v1
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: elasticsearch-sink-customers
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-connect
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  class: io.debezium.connector.elasticsearch.ElasticsearchSinkConnector
+  tasksMax: 1
+  config:
+    topics: "cdc.pg.public.customers"
+    connection.url: "https://elasticsearch.cdc-platform.svc.cluster.local:9200"
+    connection.auth.mode: "basic"
+    connection.username: "${secrets:cdc-platform/elasticsearch-sink-secret:username}"
+    connection.password: "${secrets:cdc-platform/elasticsearch-sink-secret:password}"
+    resource.name.invalid.handling: "sanitize"
+    mapping.mode: "none"
+    key.converter: "org.apache.kafka.connect.json.JsonConverter"
+    key.converter.schemas.enable: "true"
+    value.converter: "org.apache.kafka.connect.json.JsonConverter"
+    value.converter.schemas.enable: "true"
+    # --- SMT Transformation Chain ---
+    transforms: "unwrap,maskPii,sanitize,addSource,addEnv,route"
+    # 1. Unwrap Debezium envelope & inject audit metadata
+    transforms.unwrap.type: "io.debezium.transforms.ExtractNewRecordState"
+    transforms.unwrap.drop.tombstones: "false"
+    transforms.unwrap.delete.tombstone.handling.mode: "rewrite"
+    transforms.unwrap.add.fields: "op,table,source.ts_ms"
+    # 2. Redact PII before indexing into Elasticsearch
+    transforms.maskPii.type: "org.apache.kafka.connect.transforms.MaskField$Value"
+    transforms.maskPii.fields: "email,phone"
+    transforms.maskPii.replacement: "***REDACTED***"
+    # 3. Drop internal-only column never allowed in search index
+    transforms.sanitize.type: "org.apache.kafka.connect.transforms.ReplaceField$Value"
+    transforms.sanitize.exclude: "internal_notes"
+    # 4. Stamp operational lineage
+    transforms.addSource.type: "org.apache.kafka.connect.transforms.InsertField$Value"
+    transforms.addSource.static.field: "ingested_by"
+    transforms.addSource.static.value: "debezium-3.8"
+    transforms.addEnv.type: "org.apache.kafka.connect.transforms.InsertField$Value"
+    transforms.addEnv.static.field: "environment"
+    transforms.addEnv.static.value: "production"
+    # 5. Route Kafka topic -> versioned Elasticsearch index matching strict index template
+    transforms.route.type: "org.apache.kafka.connect.transforms.RegexRouter"
+    transforms.route.regex: "cdc\\.pg\\.public\\.(.*)"
+    transforms.route.replacement: "search-$1-v1"
+    # Dead Letter Queue & fault tolerance
+    errors.tolerance: "all"
+    errors.log.enable: "true"
+    errors.log.include.messages: "true"
+    errors.deadletterqueue.topic.name: "dlq.elasticsearch-sink"
+    errors.deadletterqueue.topic.replication.factor: "3"
+    errors.deadletterqueue.context.headers.enable: "true"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: elasticsearch-sink-orders
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-connect
+    app.kubernetes.io/part-of: debezium-cdc-platform
+spec:
+  class: io.debezium.connector.elasticsearch.ElasticsearchSinkConnector
+  tasksMax: 1
+  config:
+    topics: "cdc.pg.public.orders"
+    connection.url: "https://elasticsearch.cdc-platform.svc.cluster.local:9200"
+    connection.auth.mode: "basic"
+    connection.username: "${secrets:cdc-platform/elasticsearch-sink-secret:username}"
+    connection.password: "${secrets:cdc-platform/elasticsearch-sink-secret:password}"
+    resource.name.invalid.handling: "sanitize"
+    mapping.mode: "none"
+    key.converter: "org.apache.kafka.connect.json.JsonConverter"
+    key.converter.schemas.enable: "true"
+    value.converter: "org.apache.kafka.connect.json.JsonConverter"
+    value.converter.schemas.enable: "true"
+    # --- SMT Transformation Chain ---
+    transforms: "unwrap,renameStatus,addSource,addEnv,route"
+    transforms.unwrap.type: "io.debezium.transforms.ExtractNewRecordState"
+    transforms.unwrap.drop.tombstones: "false"
+    transforms.unwrap.delete.tombstone.handling.mode: "rewrite"
+    transforms.unwrap.add.fields: "op,table,source.ts_ms"
+    # Rename column to canonical search schema
+    transforms.renameStatus.type: "org.apache.kafka.connect.transforms.ReplaceField$Value"
+    transforms.renameStatus.renames: "status:order_status"
+    transforms.addSource.type: "org.apache.kafka.connect.transforms.InsertField$Value"
+    transforms.addSource.static.field: "ingested_by"
+    transforms.addSource.static.value: "debezium-3.8"
+    transforms.addEnv.type: "org.apache.kafka.connect.transforms.InsertField$Value"
+    transforms.addEnv.static.field: "environment"
+    transforms.addEnv.static.value: "production"
+    transforms.route.type: "org.apache.kafka.connect.transforms.RegexRouter"
+    transforms.route.regex: "cdc\\.pg\\.public\\.(.*)"
+    transforms.route.replacement: "search-$1-v1"
+    # Dead Letter Queue & fault tolerance
+    errors.tolerance: "all"
+    errors.log.enable: "true"
+    errors.log.include.messages: "true"
+    errors.deadletterqueue.topic.name: "dlq.elasticsearch-sink"
+    errors.deadletterqueue.topic.replication.factor: "3"
+    errors.deadletterqueue.context.headers.enable: "true"

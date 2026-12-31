@@ -1,0 +1,32 @@
+# Production overlay: HA defaults from base + PodDisruptionBudgets + ExternalSecrets + immutable image digests
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - pdbs.yaml
+  - external-secrets.yaml
+
+# Immutable @sha256 manifest digests captured from verified upstream releases.
+# (Replace local/cdc-kafka-connect with your signed private registry image digest in CI/CD.)
+images:
+  - name: postgres
+    newTag: "17.4-alpine"
+    digest: sha256:7062a2109c4b51f3c792c7ea01e83ed12ef9a980886e3b3d380a7d2e5f6ce3f5
+  - name: mongo
+    newTag: "8.0.6"
+    digest: sha256:ab6556e6d71d9773dd74002db924dc637abb49d079d6ef945982af3078fdf22c
+  - name: docker.elastic.co/elasticsearch/elasticsearch
+    newTag: "8.17.4"
+    digest: sha256:413d8df69823e9f41f6008f025fcbaf31a5849ab9c74894731d7ded65543cd56
+  - name: ghcr.io/kafbat/kafka-ui
+    newTag: "v1.3.0"
+    digest: sha256:edd59f51a992cf79c16a394fd141a6ab47eb9c1deeb77a3e360035ac3e7bc30c
+  - name: otel/opentelemetry-collector-contrib
+    newTag: "0.123.0"
+    digest: sha256:e39311df1f3d941923c00da79ac7ba6269124a870ee87e3c3ad24d60f8aee4d2
+  - name: ghcr.io/dexidp/dex
+    newTag: "v2.46.0"
+    digest: sha256:933fcd3f523338c847b88ef84a7145fb2fcb7b9917f08418612afeaaa2001777
+  - name: quay.io/oauth2-proxy/oauth2-proxy
+    newTag: "v7.15.6"
+    digest: sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048

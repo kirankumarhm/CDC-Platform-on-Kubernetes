@@ -1,0 +1,29 @@
+{
+  "index_patterns": ["search-orders-*"],
+  "priority": 10,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "dynamic": true,
+      "properties": {
+        "order_id":        { "type": "long" },
+        "customer_id":     { "type": "long" },
+        "order_status":    { "type": "keyword" },
+        "total_amount":    { "type": "scaled_float", "scaling_factor": 100 },
+        "currency":        { "type": "keyword" },
+        "shipping_city":   { "type": "keyword" },
+        "created_at":      { "type": "date" },
+        "updated_at":      { "type": "date" },
+        "__op":            { "type": "keyword" },
+        "__table":         { "type": "keyword" },
+        "__source_ts_ms":  { "type": "date" },
+        "__deleted":       { "type": "keyword" },
+        "ingested_by":     { "type": "keyword" },
+        "environment":     { "type": "keyword" }
+      }
+    }
+  }
+}

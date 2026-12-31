@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: postgres-init-sql
+    namespace: cdc-platform
+    files:
+      - 01-init.sql=init.sql
+resources:
+  - postgres.yaml

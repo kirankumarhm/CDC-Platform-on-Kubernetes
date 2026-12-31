@@ -1,0 +1,180 @@
+# Declarative Kafka Topics (auto.create.topics.enable=false on broker)
+# Includes CDC data topics, Debezium offset topic, Connect internal topics, and DLQs.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: cdc.pg.public.customers
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    cleanup.policy: "delete"
+    retention.ms: 604800000   # 7 days
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: cdc.pg.public.orders
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    cleanup.policy: "delete"
+    retention.ms: 604800000
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: cdc.pg.public.order-items
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  topicName: cdc.pg.public.order_items
+  partitions: 3
+  replicas: 3
+  config:
+    cleanup.policy: "delete"
+    retention.ms: 604800000
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: cdc.pg.public.debezium-heartbeat
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  topicName: cdc.pg.public.debezium_heartbeat
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: "compact"
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: debezium.pg.offsets
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: "compact"
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: debezium.pg.heartbeat
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: "compact"
+    min.insync.replicas: 2
+---
+# Internal topic automatically emitted by Debezium when heartbeat.interval.ms > 0
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: debezium-heartbeat-internal
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  topicName: __debezium-heartbeat.cdc.pg
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: "compact"
+    min.insync.replicas: 2
+---
+# Dead Letter Queue topics for Sink Connectors
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: dlq.mongo-sink
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    cleanup.policy: "delete"
+    retention.ms: 2592000000  # 30 days for incident forensics
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: dlq.elasticsearch-sink
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    cleanup.policy: "delete"
+    retention.ms: 2592000000
+    min.insync.replicas: 2
+---
+# Strimzi Kafka Connect internal topics
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: connect-cluster-configs
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: "compact"
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: connect-cluster-offsets
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 25
+  replicas: 3
+  config:
+    cleanup.policy: "compact"
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: connect-cluster-status
+  namespace: cdc-platform
+  labels:
+    strimzi.io/cluster: cdc-kafka
+spec:
+  partitions: 5
+  replicas: 3
+  config:
+    cleanup.policy: "compact"
+    min.insync.replicas: 2
