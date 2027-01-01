@@ -1,6 +1,7 @@
 # Step-by-Step Production Guide: Debezium Platform 3.8 on Hardened Kubernetes
 
 > **Specification:** [REQUIREMENTS.md](./REQUIREMENTS.md)  
+> **Keycloak IAM Guide:** [KEYCLOAK.md](./KEYCLOAK.md) *(Realms, Clients, Scopes, Roles, Groups, RBAC, PKCE/JWT & HA)*  
 > **Reference Docs:** [Debezium Platform 3.8](https://debezium.io/documentation/reference/3.8/operations/debezium-platform.html)  
 > **Target Local Cluster:** `<kubernetes-dir>` (`local-k8s`, kubectl context `kind-local-k8s`)  
 > **Verified Live:** `cert-manager` CA + automated TLS (`Verify return code: 0`), HashiCorp Vault KV v2 + ESO `v1` (`9/9 SecretSynced`), **Keycloak 26** OIDC + `oauth2-proxy` PKCE `S256` protecting Stage UI & `/api`, `@sha256` image digest pinning, `conductor.otel.enabled: false`, all 15 `cdc-platform` pods + add-ons `Running`, and zero plaintext `.env` credential files on disk. *(Prometheus/Alertmanager/Grafana omitted locally by choice.)*
@@ -1094,6 +1095,8 @@ kubectl apply -f overlays/production/external-secrets.yaml
 - *(Caution: Vault dev mode uses in-memory storage and resets on pod restart — strictly for local Kind testing. In cloud production, deploy Vault HA Raft + TLS + KMS auto-unseal and pass your own root/init workflow.)*
 
 ### 6.3 OIDC Authentication with Keycloak 26 + `oauth2-proxy` (`base/oidc/`)
+
+> **Deep-Dive Guide:** See **[KEYCLOAK.md](./KEYCLOAK.md)** for full hand-drawn diagrams explaining Realms, Clients, Client Scopes, Roles, Groups/RBAC, PKCE `S256` & JWT anatomy, Kafka UI SSO, and Production HA.
 
 Files: [keycloak.yaml](./base/oidc/keycloak.yaml), [oauth2-proxy.yaml](./base/oidc/oauth2-proxy.yaml), [setup-oidc-secrets.sh](./scripts/setup-oidc-secrets.sh)
 
