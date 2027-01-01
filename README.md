@@ -1100,6 +1100,15 @@ kubectl apply -f overlays/production/external-secrets.yaml
 
 Files: [keycloak.yaml](./base/oidc/keycloak.yaml), [oauth2-proxy.yaml](./base/oidc/oauth2-proxy.yaml), [setup-oidc-secrets.sh](./scripts/setup-oidc-secrets.sh)
 
+**What Keycloak protects today:**
+
+| System | Protected by Keycloak? | Auth Mechanism Used Right Now |
+| :--- | :--- | :--- |
+| **Debezium Stage UI & Conductor `/api/`** | **Yes** | Keycloak `debezium-cdc` realm + `oauth2-proxy` (`PKCE S256`) |
+| **Kafka UI (`https://kafka-ui.local`)** | Not yet *(optional SSO in [KEYCLOAK.md](./KEYCLOAK.md#6-adding-a-second-app-eg-kafka-ui-sso))* | Built-in `LOGIN_FORM` (`Secret/kafka-ui-auth`) |
+| **Kubernetes (`kubectl`)** | No *(keep break-glass admin!)* | Kind admin client-cert kubeconfig (`kind-local-k8s`) |
+| **PostgreSQL / MongoDB / ES / Kafka brokers** | No *(service-to-service)* | Vault + ESO DB secrets & Strimzi `KafkaUser` (`SCRAM-SHA-512` + TLS) |
+
 **Why we need OIDC in front of Debezium Platform Stage UI & `/api`:**
 - **Closes anonymous admin access:** Out of the box, Stage UI (`https://platform.debezium.local`) and Conductor's control-plane API (`/api/*`) accept **unauthenticated** requests—anyone reaching the Gateway could create, modify, or delete CDC pipelines.
 - **Defense in depth with PKCE `S256`:** `oauth2-proxy` enforces login before forwarding *any* request to `stage:3000` or `conductor:8080`, uses PKCE `S256` to prevent auth-code interception, and issues an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie (`_debezium_oidc`, `8h`).
