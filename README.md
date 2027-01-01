@@ -3,7 +3,7 @@
 > **Specification:** [REQUIREMENTS.md](./REQUIREMENTS.md)  
 > **Reference Docs:** [Debezium Platform 3.8](https://debezium.io/documentation/reference/3.8/operations/debezium-platform.html)  
 > **Target Local Cluster:** `<kubernetes-dir>` (`local-k8s`, kubectl context `kind-local-k8s`)  
-> **Verified Live:** `cert-manager` CA + automated TLS (`Verify return code: 0`), HashiCorp Vault KV v2 + ESO `v1` (`9/9 SecretSynced`), Dex OIDC + `oauth2-proxy` PKCE `S256` protecting Stage UI & `/api`, `@sha256` image digest pinning, `conductor.otel.enabled: false`, and zero plaintext `.env` credential files on disk. *(Source/sink pods intentionally scaled to `0` to free RAM for local security add-ons; Prometheus/Alertmanager/Grafana omitted by choice.)*
+> **Verified Live:** `cert-manager` CA + automated TLS (`Verify return code: 0`), HashiCorp Vault KV v2 + ESO `v1` (`9/9 SecretSynced`), **Keycloak 26** OIDC + `oauth2-proxy` PKCE `S256` protecting Stage UI & `/api`, `@sha256` image digest pinning, `conductor.otel.enabled: false`, all 15 `cdc-platform` pods + add-ons `Running`, and zero plaintext `.env` credential files on disk. *(Prometheus/Alertmanager/Grafana omitted locally by choice.)*
 
 ---
 
@@ -55,7 +55,7 @@
 - [Part 6: Local Production-Hardening Add-Ons (TLS, Vault/ESO, OIDC, Digests)](#part-6-local-production-hardening-add-ons-tls-vaulteso-oidc-digests)
   - [6.1 Automated TLS with `cert-manager` (`base/cert-manager/`)](#61-automated-tls-with-cert-manager-basecert-manager)
   - [6.2 HashiCorp Vault + External Secrets Operator `v1` (`base/vault-eso/`)](#62-hashicorp-vault--external-secrets-operator-v1-basevault-eso)
-  - [6.3 OIDC Authentication with Dex + `oauth2-proxy` (`base/oidc/`)](#63-oidc-authentication-with-dex--oauth2-proxy-baseoidc)
+  - [6.3 OIDC Authentication with Keycloak 26 + `oauth2-proxy` (`base/oidc/`)](#63-oidc-authentication-with-keycloak-26--oauth2-proxy-baseoidc)
   - [6.4 Immutable `@sha256` Digest Pinning & `conductor.otel.enabled: false`](#64-immutable-sha256-digest-pinning--conductorotelenabled-false)
   - [6.5 Restoring Source & Sink Pods](#65-restoring-source--sink-pods)
 - [Part 7: Live UI Screenshots](#part-7-live-ui-screenshots)
@@ -159,6 +159,7 @@ No plaintext `.env` password files are kept on disk. Whenever you need a usernam
 
 | Service / UI | Kubernetes `Secret` | Keys | Copy-Paste Command (Password) |
 | :--- | :--- | :--- | :--- |
+| **Keycloak Admin Console** (`https://platform.debezium.local/auth/admin/`) | `keycloak-admin-secret` | `username`, `password` | `kubectl -n cdc-platform get secret keycloak-admin-secret -o jsonpath='{.data.password}' \| base64 -d; echo` |
 | **Debezium Stage UI (OIDC)** (`https://platform.debezium.local`) | `oidc-admin-credentials` | `email`, `password` | `kubectl -n cdc-platform get secret oidc-admin-credentials -o jsonpath='{.data.password}' \| base64 -d; echo` |
 | **Kafka UI** (`https://kafka-ui.local`) | `kafka-ui-auth` | `username`, `password` | `kubectl -n cdc-platform get secret kafka-ui-auth -o jsonpath='{.data.password}' \| base64 -d; echo` |
 | **PostgreSQL Source** (Admin / GUIs) | `source-postgres-admin-secret` | `username`, `password` | `kubectl -n cdc-platform get secret source-postgres-admin-secret -o jsonpath='{.data.password}' \| base64 -d; echo` |
@@ -177,7 +178,7 @@ kubectl -n cdc-platform get secret kafka-ui-auth -o jsonpath='{.data.username}' 
 kubectl -n cdc-platform get secret mongodb-sink-secret -o jsonpath='{.data.connection-uri}' | base64 -d; echo
 ```
 
-*(Debezium Platform Stage UI `https://platform.debezium.local` and `/api` are protected by **Dex OIDC + `oauth2-proxy` PKCE `S256`**. Retrieve the login email with `kubectl -n cdc-platform get secret oidc-admin-credentials -o jsonpath='{.data.email}' | base64 -d; echo`.)*
+*(Debezium Platform Stage UI `https://platform.debezium.local` and `/api` are protected by **Keycloak 26 OIDC (realm `debezium-cdc`) + `oauth2-proxy` PKCE `S256`**. Retrieve the login email with `kubectl -n cdc-platform get secret oidc-admin-credentials -o jsonpath='{.data.email}' | base64 -d; echo`.)*
 
 ---
 
@@ -188,7 +189,7 @@ File: [gateway.yaml](./base/gateway/gateway.yaml)
 | Lines | Resource / Field | Explanation |
 | :--- | :--- | :--- |
 | `5–32` | `Gateway/cdc-gateway` (`gatewayClassName: cilium`) | Creates the single L7 Envoy entrypoint via Cilium on ports `80` (HTTP) and `443` (HTTPS TLS termination referencing `Secret/cdc-gateway-tls`). `allowedRoutes.namespaces.from: Same` prevents other namespaces from hijacking your hostnames. |
-| `34–59` | `HTTPRoute/debezium-platform-route` | Routes `https://platform.debezium.local/dex` → `svc/dex:5556` (OIDC IdP) and `/` → `svc/oauth2-proxy:4180` (enforces PKCE `S256` login, then proxies `/api` → `svc/conductor:8080` and `/` → `svc/stage:3000`). |
+| `34–59` | `HTTPRoute/debezium-platform-route` | Routes `https://platform.debezium.local/auth` → `svc/keycloak:8080` (Keycloak 26 OIDC IdP & Admin Console) and `/` → `svc/oauth2-proxy:4180` (enforces PKCE `S256` login, then proxies `/api/` → `svc/conductor:8080` and `/` → `svc/stage:3000`). |
 | `63–82` | `HTTPRoute/kafka-ui-route` | Routes `https://kafka-ui.local/` → `svc/kafka-ui:8080`. |
 | `84–107` | `HTTPRoute/cdc-https-redirect` | Returns HTTP `301` redirect to `https://` for any plaintext HTTP request to either hostname. |
 
@@ -202,13 +203,15 @@ File: [gateway.yaml](./base/gateway/gateway.yaml)
 
 File: [network-policies.yaml](./base/network-policies/network-policies.yaml)
 
+![Zero-Trust eBPF NetworkPolicy Matrix](./docs/images/zero-trust-network-matrix.jpg)
+
 Every pod starts with **zero allowed network traffic**; only explicitly listed flows are opened in Cilium eBPF:
 
 | Policy Name | Lines | Applies To | Allowed Traffic (Exact Ports) |
 | :--- | :--- | :--- | :--- |
 | `default-deny-all` | `5–15` | All pods (`{}`) | Blocks **all** Ingress and Egress by default. |
 | `allow-dns-egress` | `17–38` | All pods (`{}`) | Egress UDP/TCP `53` **only** to `kube-system` CoreDNS (`k8s-app: kube-dns`). |
-| `allow-gateway-ingress` (`CiliumNetworkPolicy`) | `40–66` | `app.kubernetes.io/name In [stage, conductor, kafka-ui]` | Ingress from Cilium Envoy (`ingress`, `host`, `remote-node`) on TCP `3000` (Stage) and `8080` (Conductor & Kafka UI) **only**. |
+| `allow-gateway-ingress` (`CiliumNetworkPolicy`) | `40–66` | `app.kubernetes.io/name In [oauth2-proxy, keycloak, kafka-ui]` | Ingress from Cilium Envoy (`ingress`, `host`, `remote-node`) on TCP `4180` (`oauth2-proxy`) and `8080` (`keycloak` & `kafka-ui`) **only**. Direct external access to `stage:3000` and `conductor:8080` is blocked. |
 | `allow-postgres-ingress` | `68–94` | `postgres` | Ingress TCP `5432` **only** from `debezium-server`, `conductor`, and `platform-postgres`. |
 | `allow-platform-postgres-ingress` | `96–114` | `platform-postgres` | Ingress TCP `5432` **only** from `conductor`. |
 | `allow-kafka-traffic` | `116–169` | `strimzi.io/cluster: cdc-kafka` | Ingress/egress inter-broker `9090`/`9091`/`9093`; client ingress `9093` from `debezium-server`, `KafkaConnect`, `kafka-ui`, and `cdc-operators`; metrics `9404` from `monitoring`. |
@@ -587,6 +590,8 @@ Both `elasticsearch-sink-customers` and `elasticsearch-sink-orders` use Debezium
 | `5` | `addEnv` (`InsertField$Value`) | Stamps `environment: "production"`. | Same. |
 | `6` | `route` (`RegexRouter`) | `cdc.pg.public.customers` → **`search-customers-v1`**. | `cdc.pg.public.orders` → **`search-orders-v1`**. |
 
+![CDC Event Envelope Lifecycle: INSERT -> UPDATE -> DELETE](./docs/images/cdc-event-envelope-lifecycle.jpg)
+
 ---
 
 ### 4.6 Sink Security Summary
@@ -917,8 +922,10 @@ SQL
 
 ### 5.5 Full Deploy & End-to-End Test Commands
 
+![End-to-End Deployment Sequence](./docs/images/deploy-order-lifecycle.jpg)
+
 ```bash
-# 1. Deploy core CDC stack + OIDC (Dex + oauth2-proxy) + auto-register Conductor UI catalog
+# 1. Deploy core CDC stack + OIDC (Keycloak 26 + oauth2-proxy) + auto-register Conductor UI catalog
 #    (defaults: overlay=kind-local, kind-cluster-name=local-k8s)
 ./scripts/deploy.sh kind-local local-k8s
 
@@ -977,11 +984,13 @@ curl --cacert .secrets/certs/ca.crt -u "elastic:${ES_ADMIN_PW}" \
 
 ### 5.8 Local Kind vs True Production Readiness Checklist
 
+![Local Kind vs. Cloud Production Blueprint](./docs/images/local-vs-prod-blueprint.jpg)
+
 | Area | Status in Local Kind | Remaining Delta for Cloud Prod |
 | :--- | :--- | :--- |
 | **Automated TLS PKI** | **Implemented & verified** (`cert-manager v1.22.0`, ECDSA Root CA + 6 `Certificate`s) | Swap `cdc-ca-issuer` for Let's Encrypt ACME / Vault PKI; remove `tlsAllowInvalidHostnames` on MongoDB probes. |
 | **Secrets Management** | **Implemented & verified** (HashiCorp Vault `2.2.2` KV v2 + ESO `3.0.0` `v1` + K8s JWT auth w/ `audience=vault`, `9/9 SecretSynced`) | Replace single-node Vault dev mode (`inmem`) with Vault HA Raft + TLS + KMS auto-unseal (or cloud Secrets Manager). |
-| **OIDC Authentication** | **Implemented & verified** (Dex `v2.46.0` + `oauth2-proxy v7.15.6` PKCE `S256` protecting Stage UI & `/api`) | Replace Dex `staticPasswords` with LDAP/SAML/Okta/Entra ID connector (or point `oauth2-proxy` straight at your corporate IdP). |
+| **OIDC Authentication** | **Implemented & verified** (**Keycloak `26.5.0`** realm `debezium-cdc` + `oauth2-proxy v7.15.6` PKCE `S256` protecting Stage UI & `/api`) | Back Keycloak `start` with HA PostgreSQL + TLS (or point `oauth2-proxy` straight at Okta / Microsoft Entra ID / corporate IdP). |
 | **Digest Pinning** | **Implemented** (`@sha256` digests pinned in [kustomization.yaml](./overlays/production/kustomization.yaml)) | Add Trivy vulnerability scanning & Cosign signature verification in CI/CD; publish `cdc-kafka-connect` to a private registry. |
 | **Conductor OTel Noise** | **Applied live** (`conductor.otel.enabled: false` in [values.yaml](./base/platform/values.yaml)) | — |
 | **Air-Gapped Catalog** | Open `world:443` rule on `conductor` for official descriptors | Mount `debezium-descriptors:3.8.0` offline or restrict with Cilium `toFQDNs`. |
@@ -1084,24 +1093,25 @@ kubectl apply -f overlays/production/external-secrets.yaml
 - All **9 `ExternalSecret`s** sync from Vault KV v2 path `secret/cdc/*` (`SecretSynced | True`).
 - *(Caution: Vault dev mode uses in-memory storage and resets on pod restart — strictly for local Kind testing. In cloud production, deploy Vault HA Raft + TLS + KMS auto-unseal and pass your own root/init workflow.)*
 
-### 6.3 OIDC Authentication with Dex + `oauth2-proxy` (`base/oidc/`)
+### 6.3 OIDC Authentication with Keycloak 26 + `oauth2-proxy` (`base/oidc/`)
 
-Files: [dex.yaml](./base/oidc/dex.yaml), [oauth2-proxy.yaml](./base/oidc/oauth2-proxy.yaml), [setup-oidc-secrets.sh](./scripts/setup-oidc-secrets.sh)
+Files: [keycloak.yaml](./base/oidc/keycloak.yaml), [oauth2-proxy.yaml](./base/oidc/oauth2-proxy.yaml), [setup-oidc-secrets.sh](./scripts/setup-oidc-secrets.sh)
 
 **Why we need OIDC in front of Debezium Platform Stage UI & `/api`:**
-- **Closes anonymous admin access:** Out of the box in `kind-local`, Stage UI (`https://platform.debezium.local`) and Conductor's control-plane API (`/api/*`) accept **unauthenticated** requests—anyone reaching the Gateway could create, modify, or delete CDC pipelines.
+- **Closes anonymous admin access:** Out of the box, Stage UI (`https://platform.debezium.local`) and Conductor's control-plane API (`/api/*`) accept **unauthenticated** requests—anyone reaching the Gateway could create, modify, or delete CDC pipelines.
 - **Defense in depth with PKCE `S256`:** `oauth2-proxy` enforces login before forwarding *any* request to `stage:3000` or `conductor:8080`, uses PKCE `S256` to prevent auth-code interception, and issues an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie (`_debezium_oidc`, `8h`).
 - **Gateway + eBPF enforcement:** `allow-gateway-ingress` removes direct Envoy access to `stage:3000` and `conductor:8080`, so traffic **cannot bypass** OIDC even inside the cluster.
 
-**Why Dex (~60–120 MiB) instead of Keycloak (~500–700 MiB) here?**
+**Why Keycloak 26 (Industry #1 Self-Hosted IdP) vs. Dex vs. Cloud SaaS IdP?**
 
-| Criteria | Dex + `oauth2-proxy` *(Chosen for Local Kind)* | Keycloak |
-| :--- | :--- | :--- |
-| **Memory footprint** | **~60–120 MiB** combined (fits comfortably in an 8 GiB Docker VM) | **~500–700 MiB** (JVM heap + DB, crowds out Kafka/DBs locally) |
-| **Setup & operations** | Stateless single Go binary; 1 YAML config in a K8s Secret | Full realm/client DB, heavier upgrades & tuning |
-| **When to choose it** | Local Kind, lightweight Kubernetes clusters, or **federating** to an existing corporate IdP (LDAP/SAML/GitHub/Okta/Entra ID) | Cloud production when you *don't* already have a corporate IdP and need a full UI for user management, RBAC groups, MFA, and SSO realms |
+| Criteria | **Keycloak 26** *(Active Here)* | Dex | Okta / Microsoft Entra ID |
+| :--- | :--- | :--- | :--- |
+| **Industry Standard** | **#1 self-hosted IAM** (CNCF Incubating) | Lightweight K8s OIDC broker | Most common in cloud enterprises |
+| **Admin UI / MFA / RBAC** | **Full Admin Console**, roles (`cdc-admin`, `cdc-viewer`), MFA, LDAP/SAML | YAML config only (no UI/MFA) | Managed SaaS |
+| **Memory Footprint** | ~400–700 MiB (fits easily on `4 vCPU / 12 GiB`) | ~40 MiB | 0 (external) |
+| **Database** | H2 (`start-dev` local) / **PostgreSQL HA** (prod) | Stateless / CRDs | Managed |
 
-![OIDC Login Flow: Dex + oauth2-proxy (PKCE S256)](./docs/images/oidc-dex-oauth2-proxy-flow.jpg)
+![OIDC Login Flow: Keycloak + oauth2-proxy (PKCE S256)](./docs/images/oidc-keycloak-oauth2-proxy-flow.jpg)
 
 ```bash
 chmod +x scripts/setup-oidc-secrets.sh
@@ -1111,11 +1121,11 @@ kubectl apply -f base/gateway/gateway.yaml
 kubectl apply -f base/network-policies/network-policies.yaml
 ```
 
-- **Zero hardcoded credentials/hashes in git:** [setup-oidc-secrets.sh](./scripts/setup-oidc-secrets.sh) generates random credentials, hashes the admin password with `htpasswd -nbBC 10` (`$2a$`), and writes directly to Kubernetes Secrets (`oidc-admin-credentials`, `oidc-client-secret`, `dex-config`).
-- **Served on the existing hostname (`https://platform.debezium.local/dex`)** — no extra `/etc/hosts` entry needed.
-- **No hairpinning:** `oauth2-proxy` uses `--skip-oidc-discovery=true`, public `--login-url=https://platform.debezium.local/dex/auth`, internal `--redeem-url` / `--oidc-jwks-url` (`http://dex.cdc-platform.svc.cluster.local:5556/dex/...`), and **PKCE `S256`**.
-- **Zero-Trust NetworkPolicy:** `allow-gateway-ingress` removes direct external access to `stage:3000` and `conductor:8080`; Envoy can reach **only** `oauth2-proxy:4180`, `dex:5556`, and `kafka-ui:8080`.
-- Unauthenticated `GET /` redirects `302` → Dex login; unauthenticated `GET /api/pipelines` returns `401`.
+- **Zero hardcoded credentials in Git:** [setup-oidc-secrets.sh](./scripts/setup-oidc-secrets.sh) generates random passwords and client secrets directly into Kubernetes Secrets (`oidc-admin-credentials`, `keycloak-admin-secret`, `oidc-client-secret`, `keycloak-realm-config`).
+- **Served on the existing hostname:** IdP runs at `https://platform.debezium.local/auth` (realm `debezium-cdc`), and Admin Console is at `https://platform.debezium.local/auth/admin/` — zero extra `/etc/hosts` entries needed.
+- **No hairpinning:** `oauth2-proxy` uses `--skip-oidc-discovery=true`, public `--login-url=https://platform.debezium.local/auth/realms/debezium-cdc/protocol/openid-connect/auth`, internal `--redeem-url` / `--oidc-jwks-url` (`http://keycloak.cdc-platform.svc.cluster.local:8080/auth/realms/debezium-cdc/protocol/openid-connect/...`), `--upstream=http://conductor.cdc-platform.svc.cluster.local:8080/api/` (trailing slash required!), and **PKCE `S256`**.
+- **Zero-Trust NetworkPolicy:** `allow-gateway-ingress` removes direct external access to `stage:3000` and `conductor:8080`; Envoy can reach **only** `oauth2-proxy:4180`, `keycloak:8080`, and `kafka-ui:8080`.
+- Unauthenticated `GET /` redirects `302` → Keycloak login; unauthenticated `GET /api/pipelines` returns `401`.
 
 ### 6.4 Immutable `@sha256` Digest Pinning & `conductor.otel.enabled: false`
 
@@ -1131,7 +1141,7 @@ kubectl apply -f base/network-policies/network-policies.yaml
 
 ![Immutable @sha256 Digest Pinning & Conductor OTel Fix](./docs/images/digest-pinning-otel-fix.jpg)
 
-[kustomization.yaml](./overlays/production/kustomization.yaml) pins verified upstream manifest digests via Kustomize `images:` for `postgres`, `mongo`, `elasticsearch`, `kafka-ui`, `otel-collector`, `dex`, and `oauth2-proxy` (leaving `local/cdc-kafka-connect:3.8.0` for your signed private registry image digest in CI/CD).
+[kustomization.yaml](./overlays/production/kustomization.yaml) pins verified upstream manifest digests via Kustomize `images:` for `postgres`, `mongo`, `elasticsearch`, `kafka-ui`, `otel-collector`, `keycloak`, and `oauth2-proxy` (leaving `local/cdc-kafka-connect:3.8.0` for your signed private registry image digest in CI/CD).
 
 Verify rendering anytime:
 ```bash

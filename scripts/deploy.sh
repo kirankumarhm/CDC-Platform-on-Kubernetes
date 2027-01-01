@@ -67,12 +67,12 @@ kubectl -n "${NAMESPACE}" patch deployment stage --type=strategic -p '{"spec":{"
 
 kubectl apply -k "${ROOT_DIR}/overlays/${OVERLAY}"
 
-# Ensure OIDC (Dex + oauth2-proxy) is deployed alongside Gateway API route 'debezium-platform-route'
+# Ensure OIDC (Keycloak + oauth2-proxy) is deployed alongside Gateway API route 'debezium-platform-route'
 if [[ "${OVERLAY}" == "kind-local" ]]; then
   "${ROOT_DIR}/scripts/setup-oidc-secrets.sh"
 fi
 kubectl apply -k "${ROOT_DIR}/base/oidc"
-kubectl -n "${NAMESPACE}" rollout status deployment/dex --timeout=120s
+kubectl -n "${NAMESPACE}" rollout status deployment/keycloak --timeout=180s
 kubectl -n "${NAMESPACE}" rollout status deployment/oauth2-proxy --timeout=120s
 
 echo "==> [7/7] Waiting for core data services & bootstrapping sinks..."

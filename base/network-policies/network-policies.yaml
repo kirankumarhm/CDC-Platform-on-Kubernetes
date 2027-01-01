@@ -36,7 +36,7 @@ spec:
         - protocol: TCP
           port: 53
 ---
-# Allow Cilium Gateway API (Envoy hostNetwork) ONLY to oauth2-proxy (4180), Dex OIDC (5556), and Kafka UI (8080)
+# Allow Cilium Gateway API (Envoy hostNetwork) ONLY to oauth2-proxy (4180), Keycloak OIDC (8080), and Kafka UI (8080)
 # Direct external access to Stage (3000) and Conductor (8080) is removed so all traffic authenticates via OIDC.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -50,7 +50,7 @@ spec:
         operator: In
         values:
           - oauth2-proxy
-          - dex
+          - keycloak
           - kafka-ui
   ingress:
     - fromEntities:
@@ -60,8 +60,6 @@ spec:
       toPorts:
         - ports:
             - port: "4180"
-              protocol: TCP
-            - port: "5556"
               protocol: TCP
             - port: "8080"
               protocol: TCP
@@ -526,7 +524,7 @@ spec:
         - protocol: TCP
           port: 8080
 ---
-# Dex OIDC Provider & oauth2-proxy zero-trust rules
+# Keycloak OIDC Provider & oauth2-proxy zero-trust rules
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -542,10 +540,10 @@ spec:
     - to:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: dex
+              app.kubernetes.io/name: keycloak
       ports:
         - protocol: TCP
-          port: 5556
+          port: 8080
     - to:
         - podSelector:
             matchLabels:
@@ -564,12 +562,12 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-dex-ingress
+  name: allow-keycloak-ingress
   namespace: cdc-platform
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: dex
+      app.kubernetes.io/name: keycloak
   policyTypes:
     - Ingress
   ingress:
@@ -579,7 +577,7 @@ spec:
               app.kubernetes.io/name: oauth2-proxy
       ports:
         - protocol: TCP
-          port: 5556
+          port: 8080
 ---
 # OTel Collector ingress from DebeziumServer & DebeziumOperator + scrape from monitoring
 apiVersion: networking.k8s.io/v1

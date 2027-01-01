@@ -36,15 +36,16 @@ spec:
           args:
             - --provider=oidc
             - --http-address=0.0.0.0:4180
-            - --oidc-issuer-url=https://platform.debezium.local/dex
+            - --oidc-issuer-url=https://platform.debezium.local/auth/realms/debezium-cdc
             - --skip-oidc-discovery=true
-            - --login-url=https://platform.debezium.local/dex/auth
-            - --redeem-url=http://dex.cdc-platform.svc.cluster.local:5556/dex/token
-            - --oidc-jwks-url=http://dex.cdc-platform.svc.cluster.local:5556/dex/keys
+            - --login-url=https://platform.debezium.local/auth/realms/debezium-cdc/protocol/openid-connect/auth
+            - --redeem-url=http://keycloak.cdc-platform.svc.cluster.local:8080/auth/realms/debezium-cdc/protocol/openid-connect/token
+            - --oidc-jwks-url=http://keycloak.cdc-platform.svc.cluster.local:8080/auth/realms/debezium-cdc/protocol/openid-connect/certs
             - --redirect-url=https://platform.debezium.local/oauth2/callback
             - --code-challenge-method=S256
             - --scope=openid email profile
             - --email-domain=*
+            - --insecure-oidc-allow-unverified-email=true
             - --cookie-name=_debezium_oidc
             - --cookie-secure=true
             - --cookie-samesite=lax

@@ -31,7 +31,7 @@ spec:
         namespaces:
           from: Same
 ---
-# Stage UI + Conductor API route (protected by oauth2-proxy + Dex OIDC)
+# Stage UI + Conductor API route (protected by oauth2-proxy + Keycloak OIDC)
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -49,10 +49,10 @@ spec:
     - matches:
         - path:
             type: PathPrefix
-            value: /dex
+            value: /auth
       backendRefs:
-        - name: dex
-          port: 5556
+        - name: keycloak
+          port: 8080
     - matches:
         - path:
             type: PathPrefix

@@ -24,9 +24,9 @@ images:
   - name: otel/opentelemetry-collector-contrib
     newTag: "0.123.0"
     digest: sha256:e39311df1f3d941923c00da79ac7ba6269124a870ee87e3c3ad24d60f8aee4d2
-  - name: ghcr.io/dexidp/dex
-    newTag: "v2.46.0"
-    digest: sha256:933fcd3f523338c847b88ef84a7145fb2fcb7b9917f08418612afeaaa2001777
+  - name: quay.io/keycloak/keycloak
+    newTag: "26.5.0"
+    digest: sha256:5fdd7cda82e58775ed124294c7e16fabc33166d38dfc4aabebda7d64e7a964bf
   - name: quay.io/oauth2-proxy/oauth2-proxy
     newTag: "v7.15.6"
     digest: sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
