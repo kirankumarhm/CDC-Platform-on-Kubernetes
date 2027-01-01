@@ -58,6 +58,9 @@
   - [6.3 OIDC Authentication with Dex + `oauth2-proxy` (`base/oidc/`)](#63-oidc-authentication-with-dex--oauth2-proxy-baseoidc)
   - [6.4 Immutable `@sha256` Digest Pinning & `conductor.otel.enabled: false`](#64-immutable-sha256-digest-pinning--conductorotelenabled-false)
   - [6.5 Restoring Source & Sink Pods](#65-restoring-source--sink-pods)
+- [Part 7: Live UI Screenshots](#part-7-live-ui-screenshots)
+  - [7.1 Debezium Platform Stage UI (`https://platform.debezium.local`)](#71-debezium-platform-stage-ui-httpsplatformdebeziumlocal)
+  - [7.2 Kafbat Kafka UI (`https://kafka-ui.local`)](#72-kafbat-kafka-ui-httpskafka-uilocal)
 
 ---
 
@@ -913,23 +916,22 @@ SQL
 ### 5.5 Full Deploy & End-to-End Test Commands
 
 ```bash
-# 1. Deploy core CDC stack (defaults: overlay=kind-local, kind-cluster-name=local-k8s)
+# 1. Deploy core CDC stack + OIDC (Dex + oauth2-proxy) + auto-register Conductor UI catalog
+#    (defaults: overlay=kind-local, kind-cluster-name=local-k8s)
 ./scripts/deploy.sh kind-local local-k8s
 
-# 2. Deploy OIDC login protection for Stage UI & Conductor /api (see Section 6.3)
-./scripts/setup-oidc-secrets.sh
-kubectl apply -k base/oidc
+# 2. Optional local production-hardening add-ons (see Sections 6.1 & 6.2)
+#    Install cert-manager -> apply base/cert-manager -> append Root CA to cdc-jvm-truststore -> restart StatefulSets & Connect
+#    Install Vault + ESO 3.0 (--timeout 10m) -> configure KV v2 + K8s JWT auth -> apply base/vault-eso + ExternalSecrets
 
-# 3. Optional local production-hardening add-ons (see Sections 6.1 & 6.2)
-#    Install cert-manager -> apply base/cert-manager -> append Root CA to cdc-jvm-truststore
-#    Install Vault + ESO 3.0 -> configure KV v2 + K8s JWT auth -> apply base/vault-eso + ExternalSecrets
-
-# 4. Run INSERT -> UPDATE -> DELETE test across PostgreSQL, Kafka, MongoDB, and Elasticsearch
+# 3. Run INSERT -> UPDATE -> DELETE test across PostgreSQL, Kafka, MongoDB, and Elasticsearch
 ./scripts/test-cdc-events.sh
 
-# Clean teardown
+# Deadlock-free clean teardown (clears orphaned Strimzi topic finalizers automatically)
 ./scripts/teardown.sh kind-local
 ```
+
+> **Note:** [deploy.sh](./scripts/deploy.sh) now automatically invokes [setup-oidc-secrets.sh](./scripts/setup-oidc-secrets.sh), deploys `base/oidc`, and runs [register-conductor-ui.sh](./scripts/register-conductor-ui.sh) so **`https://platform.debezium.local/pipeline`** shows `pg-source-cdc` (`RUNNING`), `postgres-commerce`, `kafka-cdc-cluster`, and `cdc-secrets` right after deploy. You can also run `./scripts/register-conductor-ui.sh` standalone anytime (idempotent; reads credentials strictly from Kubernetes Secrets).
 
 ### 5.6 Host-Machine Access via `kubectl port-forward`
 
@@ -966,7 +968,10 @@ curl --cacert .secrets/certs/ca.crt -u "elastic:${ES_ADMIN_PW}" \
 | **Fresh-Cluster Bootstrap Races** | `deploy.sh` retries `base/namespace` (for `serviceaccounts/default` creation race right after cluster boot) and runs `strimzi.io/restart-task="0"` on all 3 sink connectors after MongoDB/ES users are bootstrapped (avoids `401` handshake failures). |
 | **MongoDB Combined PEM Key** | `generate-secrets.sh` writes both `mongodb.pem` and `tls-combined.pem` into `mongodb-tls` so `mongodb-0` starts cleanly both before and after `cert-manager` (`CombinedPEM`) is installed. |
 | **Dual-CA JVM Truststore** | When installing `cert-manager` *after* `deploy.sh`, append `cdc-root-ca-secret`'s `ca.crt` into `cdc-jvm-truststore` (`truststore.p12`) so Kafka Connect continues trusting `elasticsearch-tls` after rotation (see Section 6.1). |
-| **Conductor UI Linking** | Label `debezium.io/conductor-id: "1"` syncs `pg-source-cdc` `RUNNING` status & live logs; `platform-postgres` enables `wal_level=logical`. |
+| **Conductor UI Linking & Auto-Registration** | [register-conductor-ui.sh](./scripts/register-conductor-ui.sh) registers `cdc-secrets`, `postgres-commerce`, `kafka-cdc-cluster`, and `pg-source-cdc` directly against `conductor:8080` (works behind OIDC), labels `debezium.io/conductor-id: "1"`, and clears the one-time SSA `409 Conflict` against `kubectl-client-side-apply` so Stage UI shows **`RUNNING`**. `platform-postgres` enables `wal_level=logical`. |
+| **`oauth2-proxy` `/api/` Trailing Slash** | `--upstream=http://conductor.cdc-platform.svc.cluster.local:8080/api/` **must** include the trailing slash; without it, `/api/pipelines` falls through to `stage:3000` (`index.html`) and Stage shows *"Failed to load Pipelines"*. |
+| **Strimzi Teardown Finalizer Deadlock** | [teardown.sh](./scripts/teardown.sh) deletes non-blockingly (`--wait=false`), uninstalls Helm releases, and clears orphaned `strimzi.io/topic-operator` finalizers so `cdc-platform` never hangs in `Terminating`. |
+| **Minimum Local VM Sizing** | Running the full stack + add-ons together requires **at least 4 vCPUs and 12 GB RAM** in your Docker/Kiri VM (`~/.kiri/vm.json`); 2 vCPUs / 8 GB causes control-plane & probe timeouts. |
 
 ### 5.8 Local Kind vs True Production Readiness Checklist
 
@@ -1143,3 +1148,53 @@ for c in mongodb-sink-audit-envelope elasticsearch-sink-customers elasticsearch-
   kubectl -n cdc-platform patch kafkaconnector "$c" --type=merge -p '{"spec":{"state":"running"}}'
 done
 ```
+
+---
+
+## Part 7: Live UI Screenshots
+
+Captured live from the running hardened Kind cluster (`local-k8s`, `4 vCPUs / 12 GiB RAM`) behind Cilium Gateway API TLS and Dex OIDC (`PKCE S256`).
+
+### 7.1 Debezium Platform Stage UI (`https://platform.debezium.local`)
+
+**Pipelines** — `pg-source-cdc` (`postgres-commerce` → `kafka-cdc-cluster`) synced to **`Running`**:
+
+![Stage UI Pipelines List](./docs/images/screenshots/stage-pipelines.png)
+
+**Pipeline Overview** — composition graph, PostgreSQL source config (`${file:/debezium/external/cdc-secrets/pg_cdc_password}` secret ref, zero plaintext password), and Kafka destination (`SASL_SSL`, `SCRAM-SHA-512`, `lz4`, `enable.idempotence: true`):
+
+![Stage UI Pipeline Details](./docs/images/screenshots/stage-pipelines-details.png)
+
+**Sources List** — `postgres-commerce` (`PostgreSQL Connector`, active in 1 pipeline):
+
+![Stage UI Sources List](./docs/images/screenshots/stage-source.png)
+
+**Source Details** — Debezium `3.8.0.Final` schema-driven form (`pgoutput`, `debezium_pg_cdc_slot`, `cdc_publication`):
+
+![Stage UI Source Details](./docs/images/screenshots/stage-source-details.png)
+
+**Destinations List** — `kafka-cdc-cluster` (`Kafka Server Sink`, active in 1 pipeline):
+
+![Stage UI Destinations List](./docs/images/screenshots/stage-destination.png)
+
+**Destination Details** — Kafka producer configuration (`SASL_SSL`, `SCRAM-SHA-512`, `acks=all`, `lz4`):
+
+![Stage UI Destination Details](./docs/images/screenshots/stage-destination-details.png)
+
+### 7.2 Kafbat Kafka UI (`https://kafka-ui.local`)
+
+**Topics** — declarative CDC topics (`cdc.pg.public.*`), heartbeat topics, Kafka Connect internal topics, and DLQs (`dlq.elasticsearch-sink`, `dlq.mongo-sink`) with `0` out-of-sync replicas:
+
+![Kafka UI Topics](./docs/images/screenshots/kafka-topics.png)
+
+**CDC Message Envelope** — live `cdc.pg.public.customers` event showing full `payload.before` (`tier: "GOLD"`) and `payload.after` (`op`, `source` in envelope):
+
+![Kafka UI CDC Message Envelope](./docs/images/screenshots/kafka-message.png)
+
+**Consumers** — all 3 Kafka Connect sink consumer groups **`STABLE`**:
+
+![Kafka UI Consumers](./docs/images/screenshots/kafka-consumers.png)
+
+**Kafka Connect** — **`3` Connectors**, **`0` Failed Connectors**, **`0` Failed Tasks**, all 3 sink connectors **`RUNNING` (`1 of 1`)**:
+
+![Kafka UI Kafka Connect Connectors](./docs/images/screenshots/kafka-connect.png)

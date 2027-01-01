@@ -67,6 +67,14 @@ kubectl -n "${NAMESPACE}" patch deployment stage --type=strategic -p '{"spec":{"
 
 kubectl apply -k "${ROOT_DIR}/overlays/${OVERLAY}"
 
+# Ensure OIDC (Dex + oauth2-proxy) is deployed alongside Gateway API route 'debezium-platform-route'
+if [[ "${OVERLAY}" == "kind-local" ]]; then
+  "${ROOT_DIR}/scripts/setup-oidc-secrets.sh"
+fi
+kubectl apply -k "${ROOT_DIR}/base/oidc"
+kubectl -n "${NAMESPACE}" rollout status deployment/dex --timeout=120s
+kubectl -n "${NAMESPACE}" rollout status deployment/oauth2-proxy --timeout=120s
+
 echo "==> [7/7] Waiting for core data services & bootstrapping sinks..."
 kubectl -n "${NAMESPACE}" rollout status statefulset/postgres --timeout=180s
 kubectl -n "${NAMESPACE}" rollout status statefulset/mongodb --timeout=180s
@@ -133,6 +141,9 @@ EOF
 for conn in mongodb-sink-audit-envelope elasticsearch-sink-customers elasticsearch-sink-orders; do
   kubectl -n "${NAMESPACE}" annotate kafkaconnector "${conn}" strimzi.io/restart-task="0" --overwrite >/dev/null || true
 done
+
+# Register live Vault, Source, Destination, and Pipeline in Conductor's DB so Stage UI shows them
+"${ROOT_DIR}/scripts/register-conductor-ui.sh"
 
 echo ""
 echo "Deployment complete!"

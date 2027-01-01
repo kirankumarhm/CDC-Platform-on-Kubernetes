@@ -53,7 +53,7 @@ spec:
             - --set-xauthrequest=true
             - --skip-provider-button=true
             - --approval-prompt=auto
-            - --upstream=http://conductor.cdc-platform.svc.cluster.local:8080/api
+            - --upstream=http://conductor.cdc-platform.svc.cluster.local:8080/api/
             - --upstream=http://stage.cdc-platform.svc.cluster.local:3000/
             - --api-route=^/api/
             - --skip-auth-route=^/ping$
