@@ -913,10 +913,18 @@ SQL
 ### 5.5 Full Deploy & End-to-End Test Commands
 
 ```bash
-# Deploy (defaults: overlay=kind-local, kind-cluster-name=local-k8s)
+# 1. Deploy core CDC stack (defaults: overlay=kind-local, kind-cluster-name=local-k8s)
 ./scripts/deploy.sh kind-local local-k8s
 
-# Run INSERT -> UPDATE -> DELETE test across PostgreSQL, Kafka, MongoDB, and Elasticsearch
+# 2. Deploy OIDC login protection for Stage UI & Conductor /api (see Section 6.3)
+./scripts/setup-oidc-secrets.sh
+kubectl apply -k base/oidc
+
+# 3. Optional local production-hardening add-ons (see Sections 6.1 & 6.2)
+#    Install cert-manager -> apply base/cert-manager -> append Root CA to cdc-jvm-truststore
+#    Install Vault + ESO 3.0 -> configure KV v2 + K8s JWT auth -> apply base/vault-eso + ExternalSecrets
+
+# 4. Run INSERT -> UPDATE -> DELETE test across PostgreSQL, Kafka, MongoDB, and Elasticsearch
 ./scripts/test-cdc-events.sh
 
 # Clean teardown
@@ -955,6 +963,9 @@ curl --cacert .secrets/certs/ca.crt -u "elastic:${ES_ADMIN_PW}" \
 | **Heartbeat Topic & Role** | Declare `__debezium-heartbeat.cdc.pg`, grant ACL prefix `__debezium-heartbeat.`, and grant `INSERT, UPDATE` on `public.debezium_heartbeat`. |
 | **MongoDB Keyfile & Sink 3.8** | `fix-keyfile-perms` initContainer (`chmod 400`), `--tlsAllowConnectionsWithoutCertificates`, `timeoutSeconds: 5` probe, class `io.debezium.connector.mongodb.MongoDbSinkConnector`, `sink.database: "cdc_audit"`, `delete.enabled: "true"`. |
 | **Elasticsearch Sink 3.8** | `mapping.mode: "none"` + `priority: 10` index templates prevents `keyword` vs `text_with_keyword` collision. |
+| **Fresh-Cluster Bootstrap Races** | `deploy.sh` retries `base/namespace` (for `serviceaccounts/default` creation race right after cluster boot) and runs `strimzi.io/restart-task="0"` on all 3 sink connectors after MongoDB/ES users are bootstrapped (avoids `401` handshake failures). |
+| **MongoDB Combined PEM Key** | `generate-secrets.sh` writes both `mongodb.pem` and `tls-combined.pem` into `mongodb-tls` so `mongodb-0` starts cleanly both before and after `cert-manager` (`CombinedPEM`) is installed. |
+| **Dual-CA JVM Truststore** | When installing `cert-manager` *after* `deploy.sh`, append `cdc-root-ca-secret`'s `ca.crt` into `cdc-jvm-truststore` (`truststore.p12`) so Kafka Connect continues trusting `elasticsearch-tls` after rotation (see Section 6.1). |
 | **Conductor UI Linking** | Label `debezium.io/conductor-id: "1"` syncs `pg-source-cdc` `RUNNING` status & live logs; `platform-postgres` enables `wal_level=logical`. |
 
 ### 5.8 Local Kind vs True Production Readiness Checklist
@@ -995,10 +1006,27 @@ helm upgrade --install cert-manager jetstack/cert-manager \
   --set crds.enabled=true \
   --set resources.requests.cpu=20m --set resources.requests.memory=64Mi --set resources.limits.memory=192Mi \
   --set webhook.resources.requests.cpu=10m --set webhook.resources.requests.memory=32Mi --set webhook.resources.limits.memory=96Mi \
-  --set cainjector.resources.requests.cpu=20m --set cainjector.resources.memory=64Mi --set cainjector.resources.limits.memory=192Mi \
+  --set cainjector.resources.requests.cpu=20m --set cainjector.resources.requests.memory=64Mi --set cainjector.resources.limits.memory=192Mi \
   --wait --timeout 5m
 
 kubectl apply -k base/cert-manager
+
+# Append cert-manager Root CA to cdc-jvm-truststore so Kafka Connect trusts rotated ES certs too
+TMP_DIR="$(mktemp -d)" && trap 'rm -rf "${TMP_DIR}"' EXIT
+TRUST_PW="$(kubectl -n cdc-platform get secret cdc-jvm-truststore -o jsonpath='{.data.password}' | base64 -d)"
+kubectl -n cdc-platform get secret cdc-jvm-truststore -o jsonpath='{.data.truststore\.p12}' | base64 -d > "${TMP_DIR}/truststore.p12"
+kubectl -n cert-manager get secret cdc-root-ca-secret -o jsonpath='{.data.ca\.crt}' | base64 -d > "${TMP_DIR}/cm-ca.crt"
+keytool -delete -alias cdc-cert-manager-ca -keystore "${TMP_DIR}/truststore.p12" -storetype PKCS12 -storepass "${TRUST_PW}" >/dev/null 2>&1 || true
+keytool -importcert -noprompt -alias cdc-cert-manager-ca -file "${TMP_DIR}/cm-ca.crt" -keystore "${TMP_DIR}/truststore.p12" -storetype PKCS12 -storepass "${TRUST_PW}" >/dev/null
+kubectl -n cdc-platform create secret generic cdc-jvm-truststore \
+  --from-file=truststore.p12="${TMP_DIR}/truststore.p12" \
+  --from-literal=password="${TRUST_PW}" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# Restart StatefulSets & Connect so running processes load the newly issued cert-manager leaf certs
+# (without this, mounted ca.crt updates before mongod reloads its in-memory cert -> self-signed chain error)
+kubectl -n cdc-platform rollout restart statefulset/mongodb statefulset/elasticsearch statefulset/postgres statefulset/platform-postgres
+kubectl -n cdc-platform delete pod cdc-connect-connect-0
 ```
 
 - Bootstraps an internal ECDSA P-256 Root CA (`ClusterIssuer/selfsigned-bootstrap-issuer` → `Certificate/cdc-root-ca` → `ClusterIssuer/cdc-ca-issuer`).
@@ -1035,8 +1063,13 @@ helm upgrade --install external-secrets external-secrets/external-secrets --vers
   --set installCRDs=true \
   --set resources.requests.cpu=20m --set resources.requests.memory=64Mi --set resources.limits.memory=192Mi \
   --set webhook.resources.requests.cpu=10m --set webhook.resources.requests.memory=32Mi --set webhook.resources.limits.memory=96Mi \
-  --set certController.resources.requests.cpu=10m --set certController.resources.memory=32Mi --set certController.resources.limits.memory=96Mi \
-  --wait
+  --set certController.resources.requests.cpu=10m --set certController.resources.requests.memory=32Mi --set certController.resources.limits.memory=96Mi \
+  --wait --timeout 10m
+
+# Apply ServiceAccount + ClusterSecretStore + all 9 ExternalSecrets (after enabling Vault KV v2 + K8s auth)
+kubectl apply -k base/vault-eso
+kubectl wait --for=condition=Ready clustersecretstore/cluster-vault-store --timeout=60s
+kubectl apply -f overlays/production/external-secrets.yaml
 ```
 
 - **Important ESO `3.0.0` note:** Uses **`external-secrets.io/v1`** (legacy `v1beta1` was removed in ESO v3).

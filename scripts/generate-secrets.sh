@@ -98,6 +98,7 @@ kubectl -n "${NAMESPACE}" create secret tls source-postgres-tls \
 
 kubectl -n "${NAMESPACE}" create secret generic mongodb-tls \
   --from-file=mongodb.pem="${SECRETS_DIR}/certs/mongodb.pem" \
+  --from-file=tls-combined.pem="${SECRETS_DIR}/certs/mongodb.pem" \
   --from-file=ca.crt="${SECRETS_DIR}/certs/ca.crt" \
   --dry-run=client -o yaml | kubectl apply -f -
 

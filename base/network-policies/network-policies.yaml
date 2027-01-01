@@ -581,7 +581,7 @@ spec:
         - protocol: TCP
           port: 5556
 ---
-# OTel Collector ingress from DebeziumServer + scrape from monitoring
+# OTel Collector ingress from DebeziumServer & DebeziumOperator + scrape from monitoring
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -598,6 +598,9 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: debezium-server
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: debezium-operator
       ports:
         - protocol: TCP
           port: 4317
@@ -610,3 +613,26 @@ spec:
       ports:
         - protocol: TCP
           port: 8889
+---
+# Allow Debezium Operator to export OTLP telemetry to otel-collector
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-debezium-operator-otel-egress
+  namespace: cdc-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: debezium-operator
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-collector
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318

@@ -15,7 +15,7 @@ KIND_CLUSTER="${2:-${KIND_CLUSTER_NAME:-local-k8s}}"
 echo "==> Using Kustomize overlay: '${OVERLAY}' (Kind cluster: '${KIND_CLUSTER}', kubectl context: '$(kubectl config current-context 2>/dev/null || echo unknown)')"
 
 echo "==> [1/7] Applying namespaces..."
-kubectl apply -k "${ROOT_DIR}/base/namespace"
+kubectl apply -k "${ROOT_DIR}/base/namespace" || kubectl apply -k "${ROOT_DIR}/base/namespace"
 
 echo "==> [2/7] Generating/applying TLS certs and Secrets (kind-local only)..."
 if [[ "${OVERLAY}" == "kind-local" ]]; then
@@ -61,7 +61,7 @@ helm upgrade --install debezium-platform oci://quay.io/debezium-charts/debezium-
 
 # Harden upstream Helm Deployments to comply with namespace PSS 'restricted'
 # (stage image uses non-numeric USER 'node' -> explicit runAsUser: 1000)
-kubectl -n "${NAMESPACE}" patch deployment debezium-operator --type=strategic -p '{"spec":{"template":{"spec":{"securityContext":{"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"debezium-operator","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}}}'
+kubectl -n "${NAMESPACE}" patch deployment debezium-operator --type=strategic -p '{"spec":{"template":{"spec":{"securityContext":{"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"debezium-operator","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},"startupProbe":{"failureThreshold":18,"periodSeconds":10},"livenessProbe":{"failureThreshold":6,"periodSeconds":15}}]}}}}'
 kubectl -n "${NAMESPACE}" patch deployment conductor --type=strategic -p '{"spec":{"template":{"spec":{"securityContext":{"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"conductor","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}}}'
 kubectl -n "${NAMESPACE}" patch deployment stage --type=strategic -p '{"spec":{"template":{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"stage","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}}}'
 
@@ -128,6 +128,11 @@ curl -fsS --cacert /usr/share/elasticsearch/config/certs/ca.crt --resolve elasti
     "roles": ["debezium_es_sink_role"]
   }'
 EOF
+
+# Restart sink connector tasks in case Connect probed MongoDB/ES before bootstrap completed
+for conn in mongodb-sink-audit-envelope elasticsearch-sink-customers elasticsearch-sink-orders; do
+  kubectl -n "${NAMESPACE}" annotate kafkaconnector "${conn}" strimzi.io/restart-task="0" --overwrite >/dev/null || true
+done
 
 echo ""
 echo "Deployment complete!"
