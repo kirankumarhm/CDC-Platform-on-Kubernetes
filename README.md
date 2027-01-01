@@ -61,6 +61,8 @@
 - [Part 7: Live UI Screenshots](#part-7-live-ui-screenshots)
   - [7.1 Debezium Platform Stage UI (`https://platform.debezium.local`)](#71-debezium-platform-stage-ui-httpsplatformdebeziumlocal)
   - [7.2 Kafbat Kafka UI (`https://kafka-ui.local`)](#72-kafbat-kafka-ui-httpskafka-uilocal)
+  - [7.3 Debezium Stage UI — Transforms (`https://platform.debezium.local/transform`)](#73-debezium-stage-ui--transforms-httpsplatformdebeziumlocaltransform)
+  - [7.4 Live Kubernetes Topology (`cdc-operators` & `cdc-platform`)](#74-live-kubernetes-topology-cdc-operators--cdc-platform)
 
 ---
 
@@ -1198,3 +1200,47 @@ Captured live from the running hardened Kind cluster (`local-k8s`, `4 vCPUs / 12
 **Kafka Connect** — **`3` Connectors**, **`0` Failed Connectors**, **`0` Failed Tasks**, all 3 sink connectors **`RUNNING` (`1 of 1`)**:
 
 ![Kafka UI Kafka Connect Connectors](./docs/images/screenshots/kafka-connect.png)
+
+### 7.3 Debezium Stage UI — Transforms (`https://platform.debezium.local/transform`)
+
+**Transforms List** — all 6 Debezium / Kafka `3.8.0.Final` SMTs registered in Conductor (mirrors the active ES Sink chain in [03-es-sink-connector.yaml](./base/pipelines/03-es-sink-connector.yaml); intentionally unattached to `pg-source-cdc` so Kafka keeps raw `before`/`after`/`source`/`op` envelopes):
+
+![Stage UI Transforms List](./docs/images/screenshots/stage-transfermations.png)
+
+**`mask-customer-pii` (`MaskField$Value`)** — redacts `email` and `phone` to `***REDACTED***`:
+
+![Transform mask-customer-pii](./docs/images/screenshots/mask-customer-pii.png)
+
+**`drop-internal-notes` (`ReplaceField$Value`)** — excludes `internal_notes` from search indexing:
+
+![Transform drop-internal-notes](./docs/images/screenshots/stage-transfermation-drop-field.png)
+
+**`rename-order-status` (`ReplaceField$Value`)** — renames `status` → `order_status`:
+
+![Transform rename-order-status](./docs/images/screenshots/stage-transformation-replace-field.png)
+
+**`stamp-lineage-source` (`InsertField$Value`)** — stamps `ingested_by: debezium-3.8`:
+
+![Transform stamp-lineage-source](./docs/images/screenshots/stage-transformation-insert-field.png)
+
+### 7.4 Live Kubernetes Topology (`cdc-operators` & `cdc-platform`)
+
+**Strimzi Operator, Gateway, HTTPRoutes & Dex OIDC:**
+
+![Kubernetes Topology Gateway and Dex](./docs/images/screenshots/cdc-platform-1.png)
+
+**`oauth2-proxy` → `kafka-ui` (with `NetworkPolicy` & Secrets):**
+
+![Kubernetes Topology oauth2-proxy and Kafka UI](./docs/images/screenshots/kafka-ui.png)
+
+**Source PostgreSQL (`postgres` StatefulSet, `allow-postgres-ingress`, TLS & Secret):**
+
+![Kubernetes Topology PostgreSQL](./docs/images/screenshots/postgres.png)
+
+**Sink 1 MongoDB (`mongodb` StatefulSet, `allow-mongodb-traffic`, Keyfile & TLS):**
+
+![Kubernetes Topology MongoDB](./docs/images/screenshots/mongo.png)
+
+**Sink 2 Elasticsearch (`elasticsearch` StatefulSet, `allow-elasticsearch-traffic`, TLS & Admin Secret):**
+
+![Kubernetes Topology Elasticsearch](./docs/images/screenshots/elasticsearch.png)

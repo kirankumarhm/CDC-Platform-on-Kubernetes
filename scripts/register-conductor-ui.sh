@@ -163,3 +163,58 @@ if kubectl -n "${NAMESPACE}" get debeziumserver pg-source-cdc >/dev/null 2>&1; t
 fi
 
 echo "==> Done! Conductor pipeline '${PIPELINE_ID}' ('pg-source-cdc') linked to DebeziumServer/pg-source-cdc (RUNNING)."
+
+# 5. Reusable Transforms catalog (mirrors Pipeline 2 Elasticsearch Sink SMTs in base/pipelines/03-es-sink-connector.yaml;
+#    NOT attached to pg-source-cdc so Kafka keeps full before/after/source/op envelopes for MongoDB audit.)
+register_transform() {
+  local name="$1" desc="$2" ttype="$3" cfg="$4"
+  local existing
+  existing="$(conductor_api GET /api/transforms)"
+  if [[ "$(has_name "${existing}" "${name}")" == "0" ]]; then
+    local payload
+    payload="$(cat <<EOF
+{
+  "name": "${name}",
+  "description": "${desc}",
+  "type": "${ttype}",
+  "schema": "schema380",
+  "config": ${cfg}
+}
+EOF
+)"
+    conductor_api POST /api/transforms "${payload}" >/dev/null
+    echo "    Created transform: ${name}"
+  else
+    echo "    Transform '${name}' already registered."
+  fi
+}
+
+register_transform "unwrap-cdc-envelope" \
+  "Active on ES sink (not source): flattens Debezium envelope & adds __op, __table, __source_ts_ms, __deleted" \
+  "io.debezium.transforms.ExtractNewRecordState" \
+  '{"drop.tombstones":"false","delete.tombstone.handling.mode":"rewrite","add.fields":"op,table,source.ts_ms"}'
+
+register_transform "mask-customer-pii" \
+  "Active on ES sink (not source): redacts email & phone before indexing into Elasticsearch" \
+  "org.apache.kafka.connect.transforms.MaskField\$Value" \
+  '{"fields":"email,phone","replacement":"***REDACTED***"}'
+
+register_transform "drop-internal-notes" \
+  "Active on ES sink (not source): excludes internal_notes column from search index" \
+  "org.apache.kafka.connect.transforms.ReplaceField\$Value" \
+  '{"exclude":"internal_notes"}'
+
+register_transform "rename-order-status" \
+  "Active on ES sink (not source): renames status -> order_status for search-orders-v1" \
+  "org.apache.kafka.connect.transforms.ReplaceField\$Value" \
+  '{"renames":"status:order_status"}'
+
+register_transform "stamp-lineage-source" \
+  "Active on ES sink (not source): stamps ingested_by=debezium-3.8" \
+  "org.apache.kafka.connect.transforms.InsertField\$Value" \
+  '{"static.field":"ingested_by","static.value":"debezium-3.8"}'
+
+register_transform "route-search-index" \
+  "Active on ES sink (not source): routes cdc.pg.public.<table> -> search-<table>-v1" \
+  "org.apache.kafka.connect.transforms.RegexRouter" \
+  '{"regex":"cdc\\.pg\\.public\\.(.*)","replacement":"search-$1-v1"}'
